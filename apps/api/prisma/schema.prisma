@@ -1,0 +1,234 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum UserRole {
+  ADMIN
+  AGENT
+}
+
+enum UserStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum CustomerStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum AuditActorType {
+  USER
+  CUSTOMER
+  SYSTEM
+}
+
+enum AttachmentUploaderType {
+  USER
+  CUSTOMER
+}
+
+enum TicketStatus {
+  OPEN
+  ASSIGNED
+  IN_PROGRESS
+  WAITING_CUSTOMER
+  RESOLVED
+  CLOSED
+}
+
+enum TicketPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum MessageSenderType {
+  USER
+  CUSTOMER
+}
+
+enum OrderStatus {
+  PAID
+  FULFILLED
+  COMPLETED
+  CANCELLED
+}
+
+model Tenant {
+  id        String       @id @default(cuid())
+  name      String
+  slug      String       @unique
+  status    TenantStatus @default(ACTIVE)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  users     User[]
+  customers Customer[]
+  orders    Order[]
+  tickets   Ticket[]
+  auditLogs AuditLog[]
+  attachments Attachment[]
+}
+
+model User {
+  id           String     @id @default(cuid())
+  tenantId     String
+  email        String
+  passwordHash String
+  role         UserRole   @default(AGENT)
+  status       UserStatus @default(ACTIVE)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  assignedTickets Ticket[] @relation("TicketAssignee")
+  refreshTokens   RefreshToken[]
+
+  @@unique([tenantId, email])
+  @@unique([tenantId, id])
+  @@index([tenantId, status])
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  createdAt DateTime  @default(now())
+  expiresAt DateTime
+  revokedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([userId, revokedAt])
+}
+
+model Customer {
+  id           String         @id @default(cuid())
+  tenantId     String
+  name         String
+  phone        String?
+  passwordHash String?
+  status       CustomerStatus @default(ACTIVE)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  tenant  Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  orders  Order[]
+  tickets Ticket[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, phone])
+  @@index([tenantId, status])
+}
+
+model Order {
+  id         String      @id @default(cuid())
+  tenantId   String
+  orderNo    String
+  customerId String
+  amount     Decimal     @db.Decimal(12, 2)
+  status     OrderStatus @default(PAID)
+  createdAt  DateTime    @default(now())
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  customer Customer @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  tickets  Ticket[]
+
+  @@unique([tenantId, orderNo])
+  @@unique([tenantId, id])
+  @@index([tenantId, customerId])
+}
+
+model Ticket {
+  id         String         @id @default(cuid())
+  tenantId   String
+  ticketNo   String
+  subject    String
+  customerId String
+  orderId    String?
+  assigneeId String?
+  priority   TicketPriority @default(NORMAL)
+  status     TicketStatus   @default(OPEN)
+  version    Int            @default(0)
+  slaDueAt   DateTime       @default(now())
+  firstResponseAt DateTime?
+  resolvedAt DateTime?
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+
+  tenant   Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  customer Customer        @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  order    Order?          @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+  assignee User?           @relation("TicketAssignee", fields: [tenantId, assigneeId], references: [tenantId, id], onDelete: Restrict)
+  messages TicketMessage[]
+  attachments Attachment[]
+
+  @@unique([tenantId, ticketNo])
+  @@unique([tenantId, id])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, assigneeId, status])
+}
+
+model TicketMessage {
+  id         String            @id @default(cuid())
+  ticketId   String
+  senderType MessageSenderType
+  senderId   String
+  content    String
+  isInternal Boolean           @default(false)
+  createdAt  DateTime          @default(now())
+
+  ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId, createdAt])
+  @@index([ticketId, isInternal, createdAt])
+}
+
+model Attachment {
+  id           String                @id @default(cuid())
+  tenantId     String
+  ticketId     String
+  storageKey   String                @unique
+  originalName String
+  mimeType     String
+  size         Int
+  uploaderType AttachmentUploaderType
+  uploaderId   String
+  createdAt    DateTime              @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  ticket Ticket @relation(fields: [tenantId, ticketId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, ticketId, createdAt])
+}
+
+model AuditLog {
+  id         String         @id @default(cuid())
+  tenantId   String
+  actorId    String
+  actorType  AuditActorType
+  actorRole  UserRole?
+  action     String
+  entityType String
+  entityId   String
+  metadata   Json?
+  createdAt  DateTime       @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, entityType, entityId, createdAt])
+}

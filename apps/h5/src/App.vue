@@ -1,0 +1,440 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import {
+  customerApi,
+  getToken,
+  setToken,
+  ticketStatusLabels,
+  type CustomerProfile,
+  type CustomerTicket,
+} from './api';
+
+const profile = ref<CustomerProfile | null>(null);
+const tickets = ref<CustomerTicket[]>([]);
+const selectedTicket = ref<CustomerTicket | null>(null);
+const attachmentUrls = ref<Record<string, string>>({});
+const busy = ref(false);
+const errorMessage = ref('');
+const successMessage = ref('');
+const reply = ref('');
+const loginForm = reactive({ tenantId: '', phone: '', password: '' });
+const createForm = reactive({ subject: '', description: '', orderId: '' });
+const isLoggedIn = computed(() => profile.value !== null);
+
+function showError(error: unknown) {
+  errorMessage.value =
+    error instanceof Error ? error.message : '操作失败，请稍后重试';
+  successMessage.value = '';
+}
+
+async function refreshTickets(selectId?: string) {
+  const result = await customerApi.tickets();
+  tickets.value = result.items;
+  const nextId = selectId ?? selectedTicket.value?.id;
+  if (nextId && tickets.value.some((ticket) => ticket.id === nextId)) {
+    await openTicket(nextId);
+  } else {
+    selectedTicket.value = null;
+  }
+}
+
+async function openTicket(id: string) {
+  const ticket = await customerApi.ticket(id);
+  for (const url of Object.values(attachmentUrls.value)) URL.revokeObjectURL(url);
+  attachmentUrls.value = {};
+  selectedTicket.value = ticket;
+  const loaded = await Promise.allSettled(
+    (ticket.attachments ?? []).map(async (attachment) => [
+      attachment.id,
+      await customerApi.attachmentUrl(ticket.id, attachment.id),
+    ] as const),
+  );
+  attachmentUrls.value = Object.fromEntries(
+    loaded.flatMap((result) =>
+      result.status === 'fulfilled' ? [result.value] : [],
+    ),
+  );
+}
+
+async function signIn() {
+  busy.value = true;
+  errorMessage.value = '';
+  try {
+    const result = await customerApi.login(loginForm);
+    setToken(result.accessToken);
+    profile.value = result.customer;
+    await refreshTickets();
+  } catch (error) {
+    showError(error);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function restoreSession() {
+  if (!getToken()) return;
+  try {
+    profile.value = await customerApi.profile();
+    await refreshTickets();
+  } catch {
+    setToken(null);
+    profile.value = null;
+  }
+}
+
+async function submitTicket() {
+  busy.value = true;
+  errorMessage.value = '';
+  try {
+    const ticket = await customerApi.createTicket({
+      subject: createForm.subject,
+      description: createForm.description,
+      ...(createForm.orderId.trim()
+        ? { orderId: createForm.orderId.trim() }
+        : {}),
+    });
+    createForm.subject = '';
+    createForm.description = '';
+    createForm.orderId = '';
+    successMessage.value = '售后申请已提交';
+    await refreshTickets(ticket.id);
+  } catch (error) {
+    showError(error);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function sendReply() {
+  if (!selectedTicket.value || !reply.value.trim()) return;
+  busy.value = true;
+  try {
+    await customerApi.sendMessage(selectedTicket.value.id, reply.value);
+    reply.value = '';
+    await refreshTickets(selectedTicket.value.id);
+  } catch (error) {
+    showError(error);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function uploadAttachment(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file || !selectedTicket.value) return;
+  if (file.size > 5 * 1024 * 1024) {
+    showError(new Error('图片不能超过 5 MB'));
+    input.value = '';
+    return;
+  }
+  busy.value = true;
+  errorMessage.value = '';
+  try {
+    await customerApi.uploadAttachment(selectedTicket.value.id, file);
+    successMessage.value = '图片已添加到工单';
+    await refreshTickets(selectedTicket.value.id);
+  } catch (error) {
+    showError(error);
+  } finally {
+    busy.value = false;
+    input.value = '';
+  }
+}
+
+async function confirmClose() {
+  if (!selectedTicket.value) return;
+  busy.value = true;
+  try {
+    await customerApi.closeTicket(
+      selectedTicket.value.id,
+      selectedTicket.value.version,
+    );
+    successMessage.value = '工单已确认关闭';
+    await refreshTickets(selectedTicket.value.id);
+  } catch (error) {
+    showError(error);
+  } finally {
+    busy.value = false;
+  }
+}
+
+function signOut() {
+  for (const url of Object.values(attachmentUrls.value)) URL.revokeObjectURL(url);
+  attachmentUrls.value = {};
+  setToken(null);
+  profile.value = null;
+  tickets.value = [];
+  selectedTicket.value = null;
+}
+
+function formatDate(value: string, withTime = false) {
+  const date = new Date(value);
+  return new Intl.DateTimeFormat(
+    'zh-CN',
+    withTime
+      ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+      : { year: 'numeric', month: 'short', day: 'numeric' },
+  ).format(date);
+}
+
+onMounted(restoreSession);
+onBeforeUnmount(() => {
+  for (const url of Object.values(attachmentUrls.value)) URL.revokeObjectURL(url);
+});
+</script>
+
+<template>
+  <main class="page-shell">
+    <header class="topbar">
+      <a class="brand" href="#" @click.prevent="selectedTicket = null">
+        <span class="brand-mark">A</span>
+        <span>AfterSale <b>Desk</b></span>
+      </a>
+      <div v-if="profile" class="account">
+        <span class="account-name">{{ profile.name }}</span>
+        <button class="text-button" @click="signOut">退出</button>
+      </div>
+    </header>
+
+    <section v-if="!isLoggedIn" class="login-layout">
+      <div class="intro">
+        <p class="eyebrow">CUSTOMER CARE</p>
+        <h1>让每一次售后<br />都有清晰回音。</h1>
+        <p class="intro-copy">
+          提交申请、补充信息、跟踪处理进度。我们的服务团队会在这里持续跟进。
+        </p>
+        <div class="intro-note">
+          <span class="note-icon">↗</span>
+          <span>安全、专属的售后服务空间</span>
+        </div>
+      </div>
+      <form class="card login-card" @submit.prevent="signIn">
+        <div class="card-heading">
+          <p class="eyebrow">WELCOME BACK</p>
+          <h2>登录售后服务</h2>
+          <p>使用商户提供的手机号和密码继续</p>
+        </div>
+        <label>
+          商户 ID
+          <input
+            v-model.trim="loginForm.tenantId"
+            autocomplete="organization"
+            required
+            placeholder="输入商户提供的 ID"
+          />
+        </label>
+        <label>
+          手机号
+          <input
+            v-model.trim="loginForm.phone"
+            autocomplete="tel"
+            inputmode="tel"
+            required
+            placeholder="注册时使用的手机号"
+          />
+        </label>
+        <label>
+          密码
+          <input
+            v-model="loginForm.password"
+            type="password"
+            autocomplete="current-password"
+            required
+            placeholder="输入登录密码"
+          />
+        </label>
+        <p v-if="errorMessage" class="notice error">{{ errorMessage }}</p>
+        <button class="button primary full" :disabled="busy">
+          {{ busy ? '正在登录…' : '登录' }}
+          <span aria-hidden="true">→</span>
+        </button>
+      </form>
+    </section>
+
+    <section v-else class="workspace">
+      <div class="welcome-row">
+        <div>
+          <p class="eyebrow">YOUR SUPPORT SPACE</p>
+          <h1>你好，{{ profile?.name }}</h1>
+          <p class="muted">在这里查看申请进度，或告诉我们更多情况。</p>
+        </div>
+        <div class="secure-chip"><span></span>专属安全会话</div>
+      </div>
+
+      <p v-if="errorMessage" class="notice error">{{ errorMessage }}</p>
+      <p v-if="successMessage" class="notice success">{{ successMessage }}</p>
+
+      <div class="workspace-grid">
+        <div class="left-column">
+          <form class="card create-card" @submit.prevent="submitTicket">
+            <div class="section-title">
+              <div>
+                <p class="eyebrow">NEW REQUEST</p>
+                <h2>提交售后申请</h2>
+              </div>
+              <span class="step-number">01</span>
+            </div>
+            <label>
+              申请主题
+              <input
+                v-model.trim="createForm.subject"
+                required
+                maxlength="120"
+                placeholder="例如：商品需要维修"
+              />
+            </label>
+            <label>
+              订单 ID <span class="optional">选填</span>
+              <input
+                v-model.trim="createForm.orderId"
+                maxlength="64"
+                placeholder="如需关联订单，请输入订单 ID"
+              />
+            </label>
+            <label>
+              问题描述
+              <textarea
+                v-model.trim="createForm.description"
+                required
+                maxlength="5000"
+                rows="4"
+                placeholder="请描述遇到的问题，以及您希望我们如何协助…"
+              ></textarea>
+            </label>
+            <button class="button primary" :disabled="busy">
+              提交申请 <span aria-hidden="true">→</span>
+            </button>
+          </form>
+
+          <section class="card ticket-list-card">
+            <div class="section-title">
+              <div>
+                <p class="eyebrow">YOUR REQUESTS</p>
+                <h2>售后记录 <span class="count">{{ tickets.length }}</span></h2>
+              </div>
+              <button class="text-button" @click="refreshTickets()">刷新</button>
+            </div>
+            <div v-if="tickets.length" class="ticket-list">
+              <button
+                v-for="ticket in tickets"
+                :key="ticket.id"
+                class="ticket-row"
+                :class="{ selected: selectedTicket?.id === ticket.id }"
+                @click="openTicket(ticket.id)"
+              >
+                <span class="ticket-icon">↗</span>
+                <span class="ticket-main">
+                  <strong>{{ ticket.subject }}</strong>
+                  <small>{{ ticket.ticketNo }} · {{ formatDate(ticket.createdAt) }}</small>
+                </span>
+                <span class="status" :class="`status-${ticket.status.toLowerCase()}`">
+                  {{ ticketStatusLabels[ticket.status] }}
+                </span>
+              </button>
+            </div>
+            <div v-else class="empty-state">
+              <span class="empty-icon">✳</span>
+              <strong>还没有售后记录</strong>
+              <span>提交申请后，处理进度会显示在这里。</span>
+            </div>
+          </section>
+        </div>
+
+        <section class="card detail-card">
+          <template v-if="selectedTicket">
+            <div class="section-title detail-heading">
+              <div>
+                <p class="eyebrow">TICKET {{ selectedTicket.ticketNo }}</p>
+                <h2>{{ selectedTicket.subject }}</h2>
+              </div>
+              <span class="status" :class="`status-${selectedTicket.status.toLowerCase()}`">
+                {{ ticketStatusLabels[selectedTicket.status] }}
+              </span>
+            </div>
+            <div class="timeline">
+              <article
+                v-for="message in selectedTicket.messages"
+                :key="message.id"
+                class="message"
+                :class="{ mine: message.senderType === 'CUSTOMER' }"
+              >
+                <div class="message-meta">
+                  <strong>{{ message.senderType === 'CUSTOMER' ? '我' : '售后团队' }}</strong>
+                  <time>{{ formatDate(message.createdAt, true) }}</time>
+                </div>
+                <p>{{ message.content }}</p>
+              </article>
+              <p v-if="!selectedTicket.messages.length" class="muted">
+                暂无沟通记录。
+              </p>
+              <div v-if="selectedTicket.attachments?.length" class="attachments">
+                <a
+                  v-for="attachment in selectedTicket.attachments"
+                  :key="attachment.id"
+                  class="attachment-preview"
+                  :href="attachmentUrls[attachment.id]"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <img
+                    v-if="attachmentUrls[attachment.id]"
+                    :src="attachmentUrls[attachment.id]"
+                    :alt="attachment.originalName"
+                  />
+                  <span>{{ attachment.originalName }}</span>
+                </a>
+              </div>
+            </div>
+            <div class="detail-actions">
+              <form
+                v-if="selectedTicket.status !== 'CLOSED'"
+                class="reply-form"
+                @submit.prevent="sendReply"
+              >
+                <textarea
+                  v-model.trim="reply"
+                  rows="3"
+                  maxlength="5000"
+                  required
+                  placeholder="补充信息或回复售后团队…"
+                ></textarea>
+                <label class="upload-label">
+                  添加图片
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    :disabled="busy"
+                    @change="uploadAttachment"
+                  />
+                </label>
+                <button class="button primary" :disabled="busy">发送回复</button>
+              </form>
+              <button
+                v-if="selectedTicket.status === 'RESOLVED'"
+                class="button secondary"
+                :disabled="busy"
+                @click="confirmClose"
+              >
+                问题已解决，确认关闭
+              </button>
+              <p v-if="selectedTicket.status === 'CLOSED'" class="closed-note">
+                此工单已关闭。如需进一步帮助，请提交新的售后申请。
+              </p>
+            </div>
+          </template>
+          <div v-else class="detail-empty">
+            <span class="detail-art">✳</span>
+            <h2>每一步都有记录</h2>
+            <p>选择一条售后记录，查看处理进度并与团队沟通。</p>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <footer>
+      <span>AFTERSALE DESK</span>
+      <span>每一次服务，都值得认真对待。</span>
+    </footer>
+  </main>
+</template>
