@@ -211,6 +211,25 @@ async function uploadAttachment(event: Event) {
   }
 }
 
+async function removeAttachment(attachmentId: string) {
+  if (!selectedTicket.value) return;
+  if (!window.confirm('确定删除这张图片吗？')) return;
+  busy.value = true;
+  errorMessage.value = '';
+  try {
+    await customerApi.deleteAttachment(
+      selectedTicket.value.id,
+      attachmentId,
+    );
+    successMessage.value = '图片已删除';
+    await refreshTickets(selectedTicket.value.id);
+  } catch (error) {
+    showError(error);
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function confirmClose() {
   if (!selectedTicket.value) return;
   busy.value = true;
@@ -533,21 +552,37 @@ onBeforeUnmount(() => {
                 v-if="selectedTicket.attachments?.length"
                 class="attachments"
               >
-                <a
+                <div
                   v-for="attachment in selectedTicket.attachments"
                   :key="attachment.id"
-                  class="attachment-preview"
-                  :href="attachmentUrls[attachment.id]"
-                  target="_blank"
-                  rel="noreferrer"
+                  class="attachment-row"
                 >
-                  <img
-                    v-if="attachmentUrls[attachment.id]"
-                    :src="attachmentUrls[attachment.id]"
-                    :alt="attachment.originalName"
+                  <a
+                    class="attachment-preview"
+                    :href="attachmentUrls[attachment.id]"
+                    target="_blank"
+                    rel="noreferrer"
                   >
-                  <span>{{ attachment.originalName }}</span>
-                </a>
+                    <img
+                      v-if="attachmentUrls[attachment.id]"
+                      :src="attachmentUrls[attachment.id]"
+                      :alt="attachment.originalName"
+                    >
+                    <span>{{ attachment.originalName }}</span>
+                  </a>
+                  <button
+                    v-if="
+                      attachment.uploaderType === 'CUSTOMER' &&
+                        selectedTicket.status !== 'CLOSED'
+                    "
+                    type="button"
+                    class="attachment-delete"
+                    :disabled="busy"
+                    @click="removeAttachment(attachment.id)"
+                  >
+                    删除
+                  </button>
+                </div>
               </div>
             </div>
             <div class="detail-actions">

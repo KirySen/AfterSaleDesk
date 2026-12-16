@@ -137,3 +137,9 @@ footer span:first-child { font-weight: 700; letter-spacing: 1px; }
   .status { padding: 5px 6px; font-size: 9px; }
   footer { gap: 15px; font-size: 9px; }
 }
+
+.attachment-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.attachment-preview { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 8px; color: #344054; background: #f5f7fa; border-radius: 8px; font-size: 11px; text-decoration: none; }
+.attachment-preview img { width: 42px; height: 42px; object-fit: cover; border-radius: 5px; }
+.attachment-preview span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-delete { flex: 0 0 auto; padding: 6px 8px; color: #b42318; background: #fef3f2; border: 0; border-radius: 6px; font-size: 10px; }

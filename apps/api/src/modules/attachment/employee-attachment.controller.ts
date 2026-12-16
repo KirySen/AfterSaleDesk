@@ -1,5 +1,6 @@
 import {
   Controller,
+  Delete,
   Get,
   Param,
   Post,
@@ -75,5 +76,20 @@ export class EmployeeAttachmentController {
       attachmentId,
     );
     return new StreamableFile(file.stream, { type: file.mimeType });
+  }
+
+  @Delete('tickets/:ticketId/attachments/:attachmentId')
+  @ApiOperation({ summary: '删除员工授权范围内的工单附件并记录审计' })
+  @ApiOkResponse({ description: '附件记录和存储文件已删除' })
+  remove(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('ticketId') ticketId: string,
+    @Param('attachmentId') attachmentId: string,
+  ) {
+    return this.attachments.deleteForEmployee(
+      user,
+      ticketId,
+      attachmentId,
+    );
   }
 }

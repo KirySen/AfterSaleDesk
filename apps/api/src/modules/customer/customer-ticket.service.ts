@@ -40,6 +40,7 @@ const customerAttachments = {
     originalName: true,
     mimeType: true,
     size: true,
+    uploaderType: true,
     createdAt: true,
   },
 } satisfies Prisma.AttachmentFindManyArgs;

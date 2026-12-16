@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -132,6 +133,130 @@ export class AttachmentService {
     };
   }
 
+  async deleteForEmployee(
+    actor: TicketActor,
+    ticketId: string,
+    attachmentId: string,
+  ) {
+    const attachment = await this.prisma.attachment.findFirst({
+      where: {
+        id: attachmentId,
+        ticketId,
+        tenantId: actor.tenantId,
+        ...(actor.role === UserRole.AGENT
+          ? { ticket: { assigneeId: actor.id } }
+          : {}),
+      },
+      select: {
+        id: true,
+        storageKey: true,
+        originalName: true,
+        isInternal: true,
+        ticket: { select: { status: true } },
+      },
+    });
+    if (!attachment) throw new NotFoundException('Attachment not found');
+    if (attachment.ticket.status === 'CLOSED') {
+      throw new ConflictException('Closed tickets cannot be modified');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      const deleted = await tx.attachment.deleteMany({
+        where: { id: attachment.id, ticketId, tenantId: actor.tenantId },
+      });
+      if (deleted.count !== 1) {
+        throw new NotFoundException('Attachment not found');
+      }
+      const employee = await tx.user.findFirst({
+        where: { id: actor.id, tenantId: actor.tenantId },
+        select: { role: true },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId: actor.tenantId,
+          actorId: actor.id,
+          actorType: 'USER',
+          actorRole: employee?.role ?? actor.role,
+          action: 'TICKET_ATTACHMENT_DELETED',
+          entityType: 'TICKET',
+          entityId: ticketId,
+          metadata: {
+            attachmentId: attachment.id,
+            originalName: attachment.originalName,
+            isInternal: attachment.isInternal,
+          },
+        },
+      });
+    });
+    await this.removeStoredFile(attachment.storageKey);
+    return { success: true };
+  }
+
+  async deleteForCustomer(
+    customer: AuthenticatedCustomer,
+    ticketId: string,
+    attachmentId: string,
+  ) {
+    const ticket = await this.prisma.ticket.findFirst({
+      where: {
+        id: ticketId,
+        tenantId: customer.tenantId,
+        customerId: customer.id,
+      },
+      select: { id: true, status: true },
+    });
+    if (!ticket) throw new NotFoundException('Ticket not found');
+    if (ticket.status === 'CLOSED') {
+      throw new ConflictException('Closed tickets cannot be modified');
+    }
+
+    const attachment = await this.prisma.attachment.findFirst({
+      where: {
+        id: attachmentId,
+        ticketId,
+        tenantId: customer.tenantId,
+        isInternal: false,
+        uploaderType: 'CUSTOMER',
+        uploaderId: customer.id,
+        ticket: { customerId: customer.id },
+      },
+      select: { id: true, storageKey: true, originalName: true },
+    });
+    if (!attachment) throw new NotFoundException('Attachment not found');
+
+    await this.prisma.$transaction(async (tx) => {
+      const deleted = await tx.attachment.deleteMany({
+        where: {
+          id: attachment.id,
+          ticketId,
+          tenantId: customer.tenantId,
+          uploaderType: 'CUSTOMER',
+          uploaderId: customer.id,
+        },
+      });
+      if (deleted.count !== 1) {
+        throw new NotFoundException('Attachment not found');
+      }
+      await tx.auditLog.create({
+        data: {
+          tenantId: customer.tenantId,
+          actorId: customer.id,
+          actorType: 'CUSTOMER',
+          actorRole: null,
+          action: 'TICKET_ATTACHMENT_DELETED',
+          entityType: 'TICKET',
+          entityId: ticketId,
+          metadata: {
+            attachmentId: attachment.id,
+            originalName: attachment.originalName,
+          },
+        },
+      });
+    });
+    await this.removeStoredFile(attachment.storageKey);
+    return { success: true };
+  }
+
   private async persist(
     tenantId: string,
     ticketId: string,
@@ -163,6 +288,7 @@ export class AttachmentService {
             mimeType: true,
             size: true,
             isInternal: true,
+            uploaderType: true,
             createdAt: true,
           },
         });
@@ -241,11 +367,18 @@ export class AttachmentService {
     return createReadStream(path);
   }
 
+  private async removeStoredFile(storageKey: string) {
+    const root = resolve(process.cwd(), process.env.UPLOAD_DIR ?? 'uploads');
+    const path = resolve(root, storageKey);
+    if (!path.startsWith(`${root}/`)) return;
+    await this.removeFile(path);
+  }
+
   private async removeFile(path: string) {
     try {
       await fs.unlink(path);
     } catch {
-      // The upload may have been rejected before Multer created it.
+      // Missing files are ignored; the database remains the source of truth.
     }
   }
 }

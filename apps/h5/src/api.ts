@@ -23,6 +23,7 @@ export interface TicketAttachment {
   originalName: string;
   mimeType: string;
   size: number;
+  uploaderType?: 'CUSTOMER' | 'USER';
   createdAt: string;
 }
 
@@ -218,6 +219,13 @@ export const customerApi = {
     return request<TicketAttachment>(
       `/customer/tickets/${encodeURIComponent(ticketId)}/attachments`,
       { method: 'POST', body: formData },
+    );
+  },
+
+  deleteAttachment(ticketId: string, attachmentId: string) {
+    return request<{ success: boolean }>(
+      `/customer/tickets/${encodeURIComponent(ticketId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      { method: 'DELETE' },
     );
   },
 

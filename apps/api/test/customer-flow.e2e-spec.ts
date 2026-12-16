@@ -430,6 +430,38 @@ describe('customer ticket flow (e2e)', () => {
       .expect(404);
 
     await request(app.getHttpServer())
+      .delete(
+        `/api/v1/customer/tickets/${ticketId}/attachments/${publicAttachment.body.id}`,
+      )
+      .set('Authorization', `Bearer ${customerToken}`)
+      .expect(404);
+    await request(app.getHttpServer())
+      .delete(
+        `/api/v1/tickets/${ticketId}/attachments/${internalAttachment.body.id}`,
+      )
+      .set('Authorization', `Bearer ${agentToken}`)
+      .expect(200)
+      .expect(({ body }) => expect(body.success).toBe(true));
+
+    const customerUpload = await request(app.getHttpServer())
+      .post(`/api/v1/customer/tickets/${ticketId}/attachments`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .attach(
+        'file',
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        { filename: '消费者补充.png', contentType: 'image/png' },
+      )
+      .expect(201);
+    expect(customerUpload.body.uploaderType).toBe('CUSTOMER');
+    await request(app.getHttpServer())
+      .delete(
+        `/api/v1/customer/tickets/${ticketId}/attachments/${customerUpload.body.id}`,
+      )
+      .set('Authorization', `Bearer ${customerToken}`)
+      .expect(200)
+      .expect(({ body }) => expect(body.success).toBe(true));
+
+    await request(app.getHttpServer())
       .post(`/api/v1/customer/tickets/${ticketId}/messages`)
       .set('Authorization', `Bearer ${customerToken}`)
       .send({ content: '电源适配器已经重新插好。' })

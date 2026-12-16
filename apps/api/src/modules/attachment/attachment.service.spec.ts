@@ -1,6 +1,10 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { UserRole } from '@prisma/client';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PrismaService } from '../../common/database/prisma.service';
@@ -11,6 +15,7 @@ describe('AttachmentService', () => {
   const findTicket = jest.fn();
   const findAttachment = jest.fn();
   const createAttachment = jest.fn();
+  const deleteAttachment = jest.fn();
   const createAudit = jest.fn();
   const findUser = jest.fn();
   const transaction = jest.fn();
@@ -20,7 +25,7 @@ describe('AttachmentService', () => {
     jest.clearAllMocks();
     directory = await mkdtemp(join(tmpdir(), 'aftersale-attachment-'));
     const tx = {
-      attachment: { create: createAttachment },
+      attachment: { create: createAttachment, deleteMany: deleteAttachment },
       auditLog: { create: createAudit },
       user: { findFirst: findUser },
     };
@@ -150,6 +155,93 @@ describe('AttachmentService', () => {
         },
       }),
     );
+  });
+
+  it('deletes an authorized employee attachment, file and audit record', async () => {
+    process.env.UPLOAD_DIR = directory;
+    const imagePath = join(directory, 'stored.png');
+    await writeFile(imagePath, Buffer.from('stored image'));
+    findAttachment.mockResolvedValue({
+      id: 'attachment-1',
+      storageKey: 'stored.png',
+      originalName: '售后凭证.png',
+      isInternal: false,
+      ticket: { status: 'IN_PROGRESS' },
+    });
+    deleteAttachment.mockResolvedValue({ count: 1 });
+    findUser.mockResolvedValue({ role: UserRole.AGENT });
+    createAudit.mockResolvedValue({});
+
+    await expect(
+      service.deleteForEmployee(
+        { id: 'agent-1', tenantId: 'tenant-1', role: UserRole.AGENT },
+        'ticket-1',
+        'attachment-1',
+      ),
+    ).resolves.toEqual({ success: true });
+    expect(deleteAttachment).toHaveBeenCalledWith({
+      where: {
+        id: 'attachment-1',
+        ticketId: 'ticket-1',
+        tenantId: 'tenant-1',
+      },
+    });
+    expect(createAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'TICKET_ATTACHMENT_DELETED',
+          entityId: 'ticket-1',
+        }),
+      }),
+    );
+    await expect(readFile(imagePath)).rejects.toThrow();
+  });
+
+  it('does not delete attachments on closed tickets', async () => {
+    findAttachment.mockResolvedValue({
+      id: 'attachment-1',
+      storageKey: 'stored.png',
+      originalName: '售后凭证.png',
+      isInternal: false,
+      ticket: { status: 'CLOSED' },
+    });
+
+    await expect(
+      service.deleteForEmployee(
+        { id: 'admin-1', tenantId: 'tenant-1', role: UserRole.ADMIN },
+        'ticket-1',
+        'attachment-1',
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(deleteAttachment).not.toHaveBeenCalled();
+  });
+
+  it('does not let a customer delete a staff attachment', async () => {
+    findTicket.mockResolvedValue({ id: 'ticket-1', status: 'OPEN' });
+    findAttachment.mockResolvedValue(null);
+
+    await expect(
+      service.deleteForCustomer(
+        {
+          id: 'customer-1',
+          tenantId: 'tenant-1',
+          name: 'Customer',
+          phone: '+15555550100',
+        },
+        'ticket-1',
+        'staff-attachment',
+      ),
+    ).rejects.toThrow(NotFoundException);
+    expect(findAttachment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          uploaderType: 'CUSTOMER',
+          uploaderId: 'customer-1',
+          isInternal: false,
+        }),
+      }),
+    );
+    expect(deleteAttachment).not.toHaveBeenCalled();
   });
 
   it('returns an uploaded image as a stream only for an authorized ticket', async () => {

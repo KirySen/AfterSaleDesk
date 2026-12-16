@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { io, type Socket } from 'socket.io-client';
 import {
   api,
@@ -244,6 +244,38 @@ async function downloadAttachment(attachment: {
     URL.revokeObjectURL(url);
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '附件下载失败');
+  }
+}
+
+async function deleteAttachment(attachment: {
+  id: string;
+  originalName: string;
+}) {
+  if (!ticket.value) return;
+  try {
+    await ElMessageBox.confirm(
+      `确定删除附件「${attachment.originalName}」吗？`,
+      '删除附件',
+      {
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        type: 'warning',
+      },
+    );
+  } catch {
+    return;
+  }
+  actionLoading.value = true;
+  try {
+    await api.delete(
+      `/tickets/${ticket.value.id}/attachments/${attachment.id}`,
+    );
+    ElMessage.success('附件已删除');
+    await load();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '附件删除失败');
+  } finally {
+    actionLoading.value = false;
   }
 }
 
@@ -659,23 +691,38 @@ onBeforeUnmount(() => ticketSocket?.disconnect());
               v-if="ticket.attachments?.length"
               class="attachment-list"
             >
-              <button
+              <div
                 v-for="attachment in ticket.attachments"
                 :key="attachment.id"
-                class="attachment-item"
-                @click="downloadAttachment(attachment)"
+                class="attachment-row"
               >
-                <span>▧</span>
-                <span>{{ attachment.originalName }}</span>
-                <el-tag
-                  v-if="attachment.isInternal"
-                  size="small"
-                  type="warning"
+                <button
+                  class="attachment-item"
+                  @click="downloadAttachment(attachment)"
                 >
-                  内部
-                </el-tag>
-                <small>{{ Math.ceil(attachment.size / 1024) }} KB</small>
-              </button>
+                  <span>▧</span>
+                  <span>{{ attachment.originalName }}</span>
+                  <el-tag
+                    v-if="attachment.isInternal"
+                    size="small"
+                    type="warning"
+                  >
+                    内部
+                  </el-tag>
+                  <small>{{ Math.ceil(attachment.size / 1024) }} KB</small>
+                </button>
+                <el-button
+                  link
+                  type="danger"
+                  size="small"
+                  :disabled="
+                    actionLoading || ticket.status === 'CLOSED' || !canAct
+                  "
+                  @click="deleteAttachment(attachment)"
+                >
+                  删除
+                </el-button>
+              </div>
             </div>
             <el-empty
               v-else
