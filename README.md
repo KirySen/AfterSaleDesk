@@ -111,7 +111,7 @@ API 的每个带租户上下文的请求在事务中执行 `set_config('app.tena
 
 ## AI 售后助手（可选）
 
-AI 只生成建议，不直接修改工单；回复草稿必须由客服确认后发送。未配置 `AI_API_KEY` 时生成类接口返回 503 `AI_NOT_CONFIGURED`，优先级建议仍会使用规则兜底。
+AI 只生成建议，不直接修改工单；回复草稿必须由客服确认后发送。未配置 `AI_API_KEY` 或模型不可用时，回复草稿、工单摘要和优先级建议会使用本地模板/规则兜底并返回 `source: LOCAL_FALLBACK / RULE_FALLBACK`；FAQ 需要模型，会返回 503 `AI_NOT_CONFIGURED`。
 
 在 `apps/api/.env` 或 Compose 根 `.env` 中配置兼容 OpenAI Chat Completions 的服务：
 

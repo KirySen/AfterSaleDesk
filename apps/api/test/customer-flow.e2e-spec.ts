@@ -291,6 +291,25 @@ describe('customer ticket flow (e2e)', () => {
         expect(body.suggestedPriority).toBe('HIGH');
       });
 
+    await request(app.getHttpServer())
+      .post(`/api/v1/ai/tickets/${ticketId}/summary`)
+      .set('Authorization', `Bearer ${agentToken}`)
+      .expect(201)
+      .expect(({ body }) => {
+        expect(body.source).toBe('LOCAL_FALLBACK');
+        expect(body.summary).toContain('问题概述');
+      });
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/ai/tickets/${ticketId}/reply-draft`)
+      .set('Authorization', `Bearer ${agentToken}`)
+      .expect(201)
+      .expect(({ body }) => {
+        expect(body.source).toBe('LOCAL_FALLBACK');
+        expect(body.requiresHumanConfirmation).toBe(true);
+        expect(body.draft).toContain('商品无法正常使用');
+      });
+
     const address = app.getHttpServer().address() as AddressInfo;
     const agentSocket = await connectSocket(
       `http://127.0.0.1:${address.port}/tickets`,
@@ -365,12 +384,17 @@ describe('customer ticket flow (e2e)', () => {
       .post(`/api/v1/tickets/${ticketId}/attachments`)
       .set('Authorization', `Bearer ${agentToken}`)
       .field('isInternal', 'false')
-      .attach('file', Buffer.from([0xff, 0xd8, 0xff, 0x00]), {
-        filename: 'public.jpg',
-        contentType: 'image/jpeg',
-      })
+      .attach(
+        'file',
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        {
+          filename: '售后凭证.png',
+          contentType: 'image/png',
+        },
+      )
       .expect(201);
     expect(publicAttachment.body.isInternal).toBe(false);
+    expect(publicAttachment.body.originalName).toBe('售后凭证.png');
 
     const waitingStatus = onceSocketEvent<{
       ticketId: string;

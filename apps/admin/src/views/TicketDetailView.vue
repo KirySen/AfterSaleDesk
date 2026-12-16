@@ -27,6 +27,7 @@ const assigneeId = ref('');
 const attachmentInput = ref<HTMLInputElement | null>(null);
 const aiBusy = ref(false);
 const aiSummary = ref('');
+const aiSummarySource = ref('');
 const aiPriority = ref<Ticket['priority'] | null>(null);
 const aiPriorityReason = ref('');
 const aiPrioritySource = ref('');
@@ -250,10 +251,17 @@ async function generateAiSummary() {
   if (!ticket.value) return;
   aiBusy.value = true;
   try {
-    const result = await api.post<{ summary: string }>(
-      `/ai/tickets/${ticket.value.id}/summary`,
-    );
+    const result = await api.post<{
+      summary: string;
+      source?: string;
+      warning?: string;
+    }>(`/ai/tickets/${ticket.value.id}/summary`);
     aiSummary.value = result.summary;
+    aiSummarySource.value =
+      result.source === 'AI' ? 'AI 生成' : '本地模板（未配置或不可用 AI）';
+    if (result.source !== 'AI' && result.warning) {
+      ElMessage.warning(result.warning);
+    }
   } catch (error) {
     ElMessage.error(
       error instanceof Error ? error.message : 'AI 摘要生成失败',
@@ -267,12 +275,20 @@ async function generateAiDraft() {
   if (!ticket.value) return;
   aiBusy.value = true;
   try {
-    const result = await api.post<{ draft: string }>(
-      `/ai/tickets/${ticket.value.id}/reply-draft`,
-    );
+    const result = await api.post<{
+      draft: string;
+      source?: string;
+      warning?: string;
+    }>(`/ai/tickets/${ticket.value.id}/reply-draft`);
     reply.value = result.draft;
     isInternal.value = false;
-    ElMessage.success('草稿已生成，请确认后再发送');
+    if (result.source === 'AI') {
+      ElMessage.success('草稿已生成，请确认后再发送');
+    } else {
+      ElMessage.warning(
+        result.warning || 'AI 未配置，已生成本地模板草稿，请修改后发送',
+      );
+    }
   } catch (error) {
     ElMessage.error(
       error instanceof Error ? error.message : 'AI 回复草稿生成失败',
@@ -495,7 +511,13 @@ onBeforeUnmount(() => ticketSocket?.disconnect());
               v-if="aiSummary"
               class="ai-result"
             >
-              <strong>工单摘要</strong>
+              <strong>
+                工单摘要
+                <span
+                  v-if="aiSummarySource"
+                  class="ai-source"
+                >· {{ aiSummarySource }}</span>
+              </strong>
               <p>{{ aiSummary }}</p>
             </div>
             <div

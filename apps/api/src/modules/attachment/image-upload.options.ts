@@ -4,6 +4,27 @@ import { mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { extname, resolve } from 'node:path';
 
+export function normalizeOriginalFilename(name: string): string {
+  let normalized = name;
+  const hasNonLatinCharacter = [...name].some(
+    (character) => (character.codePointAt(0) ?? 0) > 0xff,
+  );
+  const hasLatin1HighBytes = /[\u0080-\u00ff]/.test(name);
+  if (!hasNonLatinCharacter && hasLatin1HighBytes) {
+    const decoded = Buffer.from(name, 'latin1').toString('utf8');
+    if (!decoded.includes('\uFFFD')) {
+      normalized = decoded;
+    }
+  }
+  normalized = normalized.replace(/[\\/\0\r\n\t]/g, '').trim();
+  if (!normalized) normalized = 'attachment';
+  if (normalized.length > 255) {
+    const extension = extname(normalized).slice(0, 12);
+    normalized = `${normalized.slice(0, 255 - extension.length)}${extension}`;
+  }
+  return normalized;
+}
+
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const ALLOWED_IMAGE_TYPES = new Set([
   'image/jpeg',
@@ -44,10 +65,12 @@ export function getImageUploadOptions() {
         );
         return;
       }
-      if (extname(file.originalname).length > 12) {
+      const normalizedName = normalizeOriginalFilename(file.originalname);
+      if (extname(normalizedName).length > 12) {
         callback(new BadRequestException('Invalid image filename'), false);
         return;
       }
+      file.originalname = normalizedName;
       callback(null, true);
     },
   };

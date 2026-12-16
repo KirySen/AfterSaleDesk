@@ -55,6 +55,7 @@ describe('AiService', () => {
     await expect(service.draftReply(actor, 'ticket-1')).resolves.toEqual({
       draft: '您好，已收到反馈。',
       model: 'test-model',
+      source: 'AI',
       requiresHumanConfirmation: true,
     });
     expect(findTicket).toHaveBeenCalledWith(actor, 'ticket-1');
@@ -67,6 +68,48 @@ describe('AiService', () => {
         }),
       ]),
     );
+  });
+
+  it('uses a local template draft when AI is not configured', async () => {
+    chat.mockRejectedValue(new Error('AI provider is not configured'));
+
+    const result = await service.draftReply(actor, 'ticket-1');
+
+    expect(result).toMatchObject({
+      model: null,
+      source: 'LOCAL_FALLBACK',
+      requiresHumanConfirmation: true,
+    });
+    expect(result.draft).toContain('售后客服团队');
+    expect(result.draft).toContain('设备无法开机');
+  });
+
+  it('uses a local template summary when AI is not configured', async () => {
+    chat.mockRejectedValue(new Error('AI provider is not configured'));
+
+    const result = await service.summarizeTicket(actor, 'ticket-1');
+
+    expect(result).toMatchObject({
+      model: null,
+      source: 'LOCAL_FALLBACK',
+    });
+    expect(result.summary).toContain('问题概述');
+    expect(result.summary).toContain('已采取措施');
+  });
+
+  it('returns the AI summary when the provider is available', async () => {
+    chat.mockResolvedValue({
+      content: '问题概述：设备无法开机\n已采取措施：内部排查',
+      model: 'test-model',
+    });
+
+    await expect(
+      service.summarizeTicket(actor, 'ticket-1'),
+    ).resolves.toMatchObject({
+      summary: expect.stringContaining('问题概述'),
+      model: 'test-model',
+      source: 'AI',
+    });
   });
 
   it('falls back to rule-based priority when the model is unavailable', async () => {

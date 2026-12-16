@@ -12,7 +12,11 @@ import { resolve } from 'node:path';
 import { PrismaService } from '../../common/database/prisma.service';
 import { AuthenticatedCustomer } from '../customer/customer.types';
 import { TicketActor } from '../ticket/ticket.service';
-import { ALLOWED_IMAGE_TYPES, MAX_IMAGE_BYTES } from './image-upload.options';
+import {
+  ALLOWED_IMAGE_TYPES,
+  MAX_IMAGE_BYTES,
+  normalizeOriginalFilename,
+} from './image-upload.options';
 
 export interface UploadedImage {
   filename: string;
@@ -138,9 +142,7 @@ export class AttachmentService {
   ) {
     try {
       await this.validateImageFile(file);
-      const originalName = file.originalname
-        .replace(/[\\/\0]/g, '')
-        .slice(0, 255);
+      const originalName = normalizeOriginalFilename(file.originalname);
       const attachment = await this.prisma.$transaction(async (tx) => {
         const created = await tx.attachment.create({
           data: {
