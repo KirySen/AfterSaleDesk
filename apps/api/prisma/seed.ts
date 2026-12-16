@@ -91,6 +91,41 @@ async function main() {
 
   console.log(`Seeded tenant ${tenant.name} (${tenant.id})`);
   console.log(`Seeded administrator ${user.email}`);
+
+  const agentPassword = process.env.SEED_AGENT_PASSWORD;
+  if (agentPassword) {
+    if (agentPassword.length < 12) {
+      throw new Error('SEED_AGENT_PASSWORD must contain at least 12 characters.');
+    }
+    if (Buffer.byteLength(agentPassword, 'utf8') > 72) {
+      throw new Error('SEED_AGENT_PASSWORD must not exceed 72 UTF-8 bytes.');
+    }
+    const agentEmail = (process.env.SEED_AGENT_EMAIL ?? 'agent@example.com')
+      .trim()
+      .toLowerCase();
+    const agentPasswordHash = await hash(agentPassword, 12);
+    const agent = await prisma.user.upsert({
+      where: {
+        tenantId_email: {
+          tenantId: tenant.id,
+          email: agentEmail,
+        },
+      },
+      create: {
+        tenantId: tenant.id,
+        email: agentEmail,
+        passwordHash: agentPasswordHash,
+        role: UserRole.AGENT,
+        status: UserStatus.ACTIVE,
+      },
+      update: {
+        passwordHash: agentPasswordHash,
+        role: UserRole.AGENT,
+        status: UserStatus.ACTIVE,
+      },
+    });
+    console.log(`Seeded support agent ${agent.email}`);
+  }
 }
 
 main()

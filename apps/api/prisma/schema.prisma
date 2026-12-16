@@ -74,12 +74,13 @@ model Tenant {
   createdAt DateTime     @default(now())
   updatedAt DateTime     @updatedAt
 
-  users     User[]
-  customers Customer[]
-  orders    Order[]
-  tickets   Ticket[]
-  auditLogs AuditLog[]
-  attachments Attachment[]
+  users             User[]
+  customers         Customer[]
+  orders            Order[]
+  tickets           Ticket[]
+  auditLogs         AuditLog[]
+  attachments       Attachment[]
+  knowledgeArticles KnowledgeArticle[]
 }
 
 model User {
@@ -92,8 +93,8 @@ model User {
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
 
-  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  assignedTickets Ticket[] @relation("TicketAssignee")
+  tenant          Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  assignedTickets Ticket[]       @relation("TicketAssignee")
   refreshTokens   RefreshToken[]
 
   @@unique([tenantId, email])
@@ -125,13 +126,28 @@ model Customer {
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
 
-  tenant  Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  orders  Order[]
-  tickets Ticket[]
+  tenant        Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  orders        Order[]
+  tickets       Ticket[]
+  refreshTokens CustomerRefreshToken[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, phone])
   @@index([tenantId, status])
+}
+
+model CustomerRefreshToken {
+  id         String    @id @default(cuid())
+  customerId String
+  tokenHash  String    @unique
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime
+  revokedAt  DateTime?
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId, expiresAt])
+  @@index([customerId, revokedAt])
 }
 
 model Order {
@@ -153,27 +169,28 @@ model Order {
 }
 
 model Ticket {
-  id         String         @id @default(cuid())
-  tenantId   String
-  ticketNo   String
-  subject    String
-  customerId String
-  orderId    String?
-  assigneeId String?
-  priority   TicketPriority @default(NORMAL)
-  status     TicketStatus   @default(OPEN)
-  version    Int            @default(0)
-  slaDueAt   DateTime       @default(now())
+  id              String         @id @default(cuid())
+  tenantId        String
+  ticketNo        String
+  subject         String
+  customerId      String
+  orderId         String?
+  assigneeId      String?
+  priority        TicketPriority @default(NORMAL)
+  status          TicketStatus   @default(OPEN)
+  version         Int            @default(0)
+  slaDueAt        DateTime       @default(now())
   firstResponseAt DateTime?
-  resolvedAt DateTime?
-  createdAt  DateTime       @default(now())
-  updatedAt  DateTime       @updatedAt
+  resolvedAt      DateTime?
+  slaAlertedAt    DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
 
-  tenant   Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  customer Customer        @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
-  order    Order?          @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
-  assignee User?           @relation("TicketAssignee", fields: [tenantId, assigneeId], references: [tenantId, id], onDelete: Restrict)
-  messages TicketMessage[]
+  tenant      Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  customer    Customer        @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  order       Order?          @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+  assignee    User?           @relation("TicketAssignee", fields: [tenantId, assigneeId], references: [tenantId, id], onDelete: Restrict)
+  messages    TicketMessage[]
   attachments Attachment[]
 
   @@unique([tenantId, ticketNo])
@@ -198,16 +215,17 @@ model TicketMessage {
 }
 
 model Attachment {
-  id           String                @id @default(cuid())
+  id           String                 @id @default(cuid())
   tenantId     String
   ticketId     String
-  storageKey   String                @unique
+  storageKey   String                 @unique
   originalName String
   mimeType     String
   size         Int
+  isInternal   Boolean                @default(false)
   uploaderType AttachmentUploaderType
   uploaderId   String
-  createdAt    DateTime              @default(now())
+  createdAt    DateTime               @default(now())
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   ticket Ticket @relation(fields: [tenantId, ticketId], references: [tenantId, id], onDelete: Cascade)
@@ -231,4 +249,17 @@ model AuditLog {
 
   @@index([tenantId, createdAt])
   @@index([tenantId, entityType, entityId, createdAt])
+}
+
+model KnowledgeArticle {
+  id        String   @id @default(cuid())
+  tenantId  String
+  title     String
+  content   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, updatedAt])
 }

@@ -9,7 +9,14 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { CurrentCustomer } from '../customer/decorators/current-customer.decorator';
 import { AuthenticatedCustomer } from '../customer/customer.types';
 import { CustomerAuthGuard } from '../customer/guards/customer-auth.guard';
@@ -25,6 +32,14 @@ export class CustomerAttachmentController {
 
   @Post(':ticketId/attachments')
   @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: '上传消费者本人售后工单图片附件（最大 5 MB）' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: { file: { type: 'string', format: 'binary' } },
+      required: ['file'],
+    },
+  })
   @UseInterceptors(FileInterceptor('file', getImageUploadOptions()))
   upload(
     @CurrentCustomer() customer: AuthenticatedCustomer,
@@ -35,6 +50,8 @@ export class CustomerAttachmentController {
   }
 
   @Get(':ticketId/attachments/:attachmentId')
+  @ApiOperation({ summary: '下载本人可见的公开附件' })
+  @ApiOkResponse({ description: '返回图片流' })
   async download(
     @CurrentCustomer() customer: AuthenticatedCustomer,
     @Param('ticketId') ticketId: string,

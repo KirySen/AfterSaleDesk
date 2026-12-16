@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-build:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: aftersale
+          POSTGRES_PASSWORD: aftersale_dev
+          POSTGRES_DB: aftersale_desk
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aftersale -d aftersale_desk"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      POSTGRES_USER: aftersale
+      POSTGRES_PASSWORD: aftersale_dev
+      POSTGRES_DB: aftersale_desk
+      DATABASE_URL: postgresql://aftersale:aftersale_dev@localhost:5432/aftersale_desk?schema=public
+      TEST_DATABASE_URL: postgresql://aftersale:aftersale_dev@localhost:5432/aftersale_test?schema=public
+      JWT_ACCESS_SECRET: ci-only-secret-not-for-deployment
+      ACCESS_TOKEN_TTL_SECONDS: 900
+      REFRESH_TOKEN_TTL_SECONDS: 604800
+      REDIS_URL: redis://localhost:6379/0
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm run db:generate
+      - run: npm run lint
+      - run: npm run db:validate
+      - run: npm test
+      - name: Create isolated E2E database
+        run: PGPASSWORD=aftersale_dev psql -h localhost -U aftersale -d postgres -c 'CREATE DATABASE aftersale_test'
+      - run: npm run db:deploy
+      - name: Apply migrations to E2E database
+        run: DATABASE_URL="$TEST_DATABASE_URL" npm run db:deploy
+      - run: npm run test:e2e
+      - run: npm run build
+      - run: npm run build:h5
+      - run: npm run build:admin
+      - run: docker compose -p aftersale-ci build api migrate admin h5

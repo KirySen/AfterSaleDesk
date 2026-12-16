@@ -44,20 +44,22 @@ export class JwtAuthGuard implements CanActivate {
 
     // Reload membership to apply disabled-user, suspended-tenant and role
     // changes immediately instead of waiting for the access token to expire.
-    const user = await this.prisma.user.findFirst({
-      where: {
-        id: payload.sub,
-        tenantId: payload.tenantId,
-        status: UserStatus.ACTIVE,
-        tenant: { status: TenantStatus.ACTIVE },
-      },
-      select: {
-        id: true,
-        tenantId: true,
-        email: true,
-        role: true,
-      },
-    });
+    const user = await this.prisma.withTenant(payload.tenantId, () =>
+      this.prisma.user.findFirst({
+        where: {
+          id: payload.sub,
+          tenantId: payload.tenantId,
+          status: UserStatus.ACTIVE,
+          tenant: { status: TenantStatus.ACTIVE },
+        },
+        select: {
+          id: true,
+          tenantId: true,
+          email: true,
+          role: true,
+        },
+      }),
+    );
 
     if (!user || user.role !== payload.role) {
       throw new UnauthorizedException('User is no longer authorized');

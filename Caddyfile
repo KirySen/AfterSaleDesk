@@ -1,0 +1,23 @@
+{$SITE_ADDRESS:localhost} {
+	encode zstd gzip
+
+	handle /socket.io* {
+		reverse_proxy api:3000
+	}
+
+	handle /api/* {
+		reverse_proxy api:3000
+	}
+
+	handle /admin {
+		redir /admin/ 308
+	}
+
+	handle_path /admin/* {
+		reverse_proxy admin:80
+	}
+
+	handle {
+		reverse_proxy h5:80
+	}
+}

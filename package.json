@@ -5,22 +5,36 @@
   "description": "多租户 SaaS 售后工单系统",
   "workspaces": [
     "apps/api",
-    "apps/h5"
+    "apps/h5",
+    "apps/admin"
   ],
   "scripts": {
     "dev": "npm run start:dev -w @aftersale/api",
     "build": "npm run build -w @aftersale/api",
     "test": "npm run test -w @aftersale/api",
+    "lint": "eslint .",
     "test:watch": "npm run test:watch -w @aftersale/api",
     "db:generate": "npm run prisma:generate -w @aftersale/api",
     "db:validate": "npm run prisma:validate -w @aftersale/api",
     "db:migrate": "npm run prisma:migrate -w @aftersale/api --",
+    "db:deploy": "npm run prisma:deploy -w @aftersale/api",
     "db:seed": "npm run prisma:seed -w @aftersale/api",
+    "db:backup": "bash scripts/backup-db.sh",
+    "db:restore": "bash scripts/restore-db.sh",
     "dev:h5": "npm run dev -w @aftersale/h5",
     "build:h5": "npm run build -w @aftersale/h5",
+    "dev:admin": "npm run dev -w @aftersale/admin",
+    "build:admin": "npm run build -w @aftersale/admin",
     "test:e2e": "npm run test:e2e -w @aftersale/api"
   },
   "engines": {
     "node": ">=20"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.17.0",
+    "eslint": "^9.17.0",
+    "eslint-plugin-vue": "^9.32.0",
+    "globals": "^15.14.0",
+    "typescript-eslint": "^8.20.0"
   }
 }

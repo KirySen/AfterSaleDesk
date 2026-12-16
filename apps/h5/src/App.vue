@@ -1,9 +1,19 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from 'vue';
+import { io, type Socket } from 'socket.io-client';
 import {
   customerApi,
+  clearSession,
+  getRefreshToken,
   getToken,
-  setToken,
+  setSession,
   ticketStatusLabels,
   type CustomerProfile,
   type CustomerTicket,
@@ -13,6 +23,8 @@ const profile = ref<CustomerProfile | null>(null);
 const tickets = ref<CustomerTicket[]>([]);
 const selectedTicket = ref<CustomerTicket | null>(null);
 const attachmentUrls = ref<Record<string, string>>({});
+let ticketSocket: Socket | null = null;
+let socketTicketId: string | null = null;
 const busy = ref(false);
 const errorMessage = ref('');
 const successMessage = ref('');
@@ -43,6 +55,7 @@ async function openTicket(id: string) {
   for (const url of Object.values(attachmentUrls.value)) URL.revokeObjectURL(url);
   attachmentUrls.value = {};
   selectedTicket.value = ticket;
+  connectTicketSocket(id);
   const loaded = await Promise.allSettled(
     (ticket.attachments ?? []).map(async (attachment) => [
       attachment.id,
@@ -56,12 +69,68 @@ async function openTicket(id: string) {
   );
 }
 
+function connectTicketSocket(ticketId: string) {
+  if (ticketSocket?.connected && socketTicketId === ticketId) return;
+  ticketSocket?.disconnect();
+  const token = getToken();
+  if (!token) return;
+
+  socketTicketId = ticketId;
+  ticketSocket = io('/tickets', {
+    path: '/socket.io',
+    auth: { token },
+    reconnection: true,
+  });
+  ticketSocket.on('connect', () => {
+    ticketSocket?.emit('ticket:join', { ticketId });
+  });
+  ticketSocket.on('ticket:message', (event: { ticketId: string }) => {
+    if (event.ticketId === selectedTicket.value?.id) {
+      void refreshTickets(event.ticketId);
+    }
+  });
+  ticketSocket.on('ticket:status', (event: { ticketId: string }) => {
+    if (event.ticketId === selectedTicket.value?.id) {
+      void refreshTickets(event.ticketId);
+    }
+  });
+  ticketSocket.on('disconnect', (reason) => {
+    if (reason === 'io server disconnect') void reauthenticateTicketSocket();
+  });
+}
+
+async function reauthenticateTicketSocket() {
+  const socket = ticketSocket;
+  if (!socket) return;
+  try {
+    await customerApi.profile();
+    if (ticketSocket !== socket) return;
+    socket.auth = { token: getToken() };
+    socket.connect();
+  } catch {
+    clearSession();
+    profile.value = null;
+    tickets.value = [];
+    selectedTicket.value = null;
+  }
+}
+
+watch(
+  () => selectedTicket.value?.id,
+  (id) => {
+    if (id) return;
+    ticketSocket?.disconnect();
+    ticketSocket = null;
+    socketTicketId = null;
+  },
+);
+
 async function signIn() {
   busy.value = true;
   errorMessage.value = '';
   try {
     const result = await customerApi.login(loginForm);
-    setToken(result.accessToken);
+    setSession(result.accessToken, result.refreshToken);
     profile.value = result.customer;
     await refreshTickets();
   } catch (error) {
@@ -77,7 +146,7 @@ async function restoreSession() {
     profile.value = await customerApi.profile();
     await refreshTickets();
   } catch {
-    setToken(null);
+    clearSession();
     profile.value = null;
   }
 }
@@ -159,13 +228,23 @@ async function confirmClose() {
   }
 }
 
-function signOut() {
+async function signOut() {
+  ticketSocket?.disconnect();
+  ticketSocket = null;
+  socketTicketId = null;
   for (const url of Object.values(attachmentUrls.value)) URL.revokeObjectURL(url);
   attachmentUrls.value = {};
-  setToken(null);
-  profile.value = null;
-  tickets.value = [];
-  selectedTicket.value = null;
+  const refreshToken = getRefreshToken();
+  try {
+    if (refreshToken) await customerApi.logout(refreshToken);
+  } catch {
+    // The local session is cleared even if the API is unreachable.
+  } finally {
+    clearSession();
+    profile.value = null;
+    tickets.value = [];
+    selectedTicket.value = null;
+  }
 }
 
 function formatDate(value: string, withTime = false) {
@@ -180,6 +259,7 @@ function formatDate(value: string, withTime = false) {
 
 onMounted(restoreSession);
 onBeforeUnmount(() => {
+  ticketSocket?.disconnect();
   for (const url of Object.values(attachmentUrls.value)) URL.revokeObjectURL(url);
 });
 </script>
@@ -187,20 +267,37 @@ onBeforeUnmount(() => {
 <template>
   <main class="page-shell">
     <header class="topbar">
-      <a class="brand" href="#" @click.prevent="selectedTicket = null">
+      <a
+        class="brand"
+        href="#"
+        @click.prevent="selectedTicket = null"
+      >
         <span class="brand-mark">A</span>
         <span>AfterSale <b>Desk</b></span>
       </a>
-      <div v-if="profile" class="account">
+      <div
+        v-if="profile"
+        class="account"
+      >
         <span class="account-name">{{ profile.name }}</span>
-        <button class="text-button" @click="signOut">退出</button>
+        <button
+          class="text-button"
+          @click="signOut"
+        >
+          退出
+        </button>
       </div>
     </header>
 
-    <section v-if="!isLoggedIn" class="login-layout">
+    <section
+      v-if="!isLoggedIn"
+      class="login-layout"
+    >
       <div class="intro">
-        <p class="eyebrow">CUSTOMER CARE</p>
-        <h1>让每一次售后<br />都有清晰回音。</h1>
+        <p class="eyebrow">
+          CUSTOMER CARE
+        </p>
+        <h1>让每一次售后<br>都有清晰回音。</h1>
         <p class="intro-copy">
           提交申请、补充信息、跟踪处理进度。我们的服务团队会在这里持续跟进。
         </p>
@@ -209,9 +306,14 @@ onBeforeUnmount(() => {
           <span>安全、专属的售后服务空间</span>
         </div>
       </div>
-      <form class="card login-card" @submit.prevent="signIn">
+      <form
+        class="card login-card"
+        @submit.prevent="signIn"
+      >
         <div class="card-heading">
-          <p class="eyebrow">WELCOME BACK</p>
+          <p class="eyebrow">
+            WELCOME BACK
+          </p>
           <h2>登录售后服务</h2>
           <p>使用商户提供的手机号和密码继续</p>
         </div>
@@ -222,7 +324,7 @@ onBeforeUnmount(() => {
             autocomplete="organization"
             required
             placeholder="输入商户提供的 ID"
-          />
+          >
         </label>
         <label>
           手机号
@@ -232,7 +334,7 @@ onBeforeUnmount(() => {
             inputmode="tel"
             required
             placeholder="注册时使用的手机号"
-          />
+          >
         </label>
         <label>
           密码
@@ -242,35 +344,67 @@ onBeforeUnmount(() => {
             autocomplete="current-password"
             required
             placeholder="输入登录密码"
-          />
+          >
         </label>
-        <p v-if="errorMessage" class="notice error">{{ errorMessage }}</p>
-        <button class="button primary full" :disabled="busy">
+        <p
+          v-if="errorMessage"
+          class="notice error"
+        >
+          {{ errorMessage }}
+        </p>
+        <button
+          class="button primary full"
+          :disabled="busy"
+        >
           {{ busy ? '正在登录…' : '登录' }}
           <span aria-hidden="true">→</span>
         </button>
       </form>
     </section>
 
-    <section v-else class="workspace">
+    <section
+      v-else
+      class="workspace"
+    >
       <div class="welcome-row">
         <div>
-          <p class="eyebrow">YOUR SUPPORT SPACE</p>
+          <p class="eyebrow">
+            YOUR SUPPORT SPACE
+          </p>
           <h1>你好，{{ profile?.name }}</h1>
-          <p class="muted">在这里查看申请进度，或告诉我们更多情况。</p>
+          <p class="muted">
+            在这里查看申请进度，或告诉我们更多情况。
+          </p>
         </div>
-        <div class="secure-chip"><span></span>专属安全会话</div>
+        <div class="secure-chip">
+          <span />专属安全会话
+        </div>
       </div>
 
-      <p v-if="errorMessage" class="notice error">{{ errorMessage }}</p>
-      <p v-if="successMessage" class="notice success">{{ successMessage }}</p>
+      <p
+        v-if="errorMessage"
+        class="notice error"
+      >
+        {{ errorMessage }}
+      </p>
+      <p
+        v-if="successMessage"
+        class="notice success"
+      >
+        {{ successMessage }}
+      </p>
 
       <div class="workspace-grid">
         <div class="left-column">
-          <form class="card create-card" @submit.prevent="submitTicket">
+          <form
+            class="card create-card"
+            @submit.prevent="submitTicket"
+          >
             <div class="section-title">
               <div>
-                <p class="eyebrow">NEW REQUEST</p>
+                <p class="eyebrow">
+                  NEW REQUEST
+                </p>
                 <h2>提交售后申请</h2>
               </div>
               <span class="step-number">01</span>
@@ -282,7 +416,7 @@ onBeforeUnmount(() => {
                 required
                 maxlength="120"
                 placeholder="例如：商品需要维修"
-              />
+              >
             </label>
             <label>
               订单 ID <span class="optional">选填</span>
@@ -290,7 +424,7 @@ onBeforeUnmount(() => {
                 v-model.trim="createForm.orderId"
                 maxlength="64"
                 placeholder="如需关联订单，请输入订单 ID"
-              />
+              >
             </label>
             <label>
               问题描述
@@ -300,9 +434,12 @@ onBeforeUnmount(() => {
                 maxlength="5000"
                 rows="4"
                 placeholder="请描述遇到的问题，以及您希望我们如何协助…"
-              ></textarea>
+              />
             </label>
-            <button class="button primary" :disabled="busy">
+            <button
+              class="button primary"
+              :disabled="busy"
+            >
               提交申请 <span aria-hidden="true">→</span>
             </button>
           </form>
@@ -310,12 +447,22 @@ onBeforeUnmount(() => {
           <section class="card ticket-list-card">
             <div class="section-title">
               <div>
-                <p class="eyebrow">YOUR REQUESTS</p>
+                <p class="eyebrow">
+                  YOUR REQUESTS
+                </p>
                 <h2>售后记录 <span class="count">{{ tickets.length }}</span></h2>
               </div>
-              <button class="text-button" @click="refreshTickets()">刷新</button>
+              <button
+                class="text-button"
+                @click="refreshTickets()"
+              >
+                刷新
+              </button>
             </div>
-            <div v-if="tickets.length" class="ticket-list">
+            <div
+              v-if="tickets.length"
+              class="ticket-list"
+            >
               <button
                 v-for="ticket in tickets"
                 :key="ticket.id"
@@ -328,12 +475,18 @@ onBeforeUnmount(() => {
                   <strong>{{ ticket.subject }}</strong>
                   <small>{{ ticket.ticketNo }} · {{ formatDate(ticket.createdAt) }}</small>
                 </span>
-                <span class="status" :class="`status-${ticket.status.toLowerCase()}`">
+                <span
+                  class="status"
+                  :class="`status-${ticket.status.toLowerCase()}`"
+                >
                   {{ ticketStatusLabels[ticket.status] }}
                 </span>
               </button>
             </div>
-            <div v-else class="empty-state">
+            <div
+              v-else
+              class="empty-state"
+            >
               <span class="empty-icon">✳</span>
               <strong>还没有售后记录</strong>
               <span>提交申请后，处理进度会显示在这里。</span>
@@ -345,10 +498,15 @@ onBeforeUnmount(() => {
           <template v-if="selectedTicket">
             <div class="section-title detail-heading">
               <div>
-                <p class="eyebrow">TICKET {{ selectedTicket.ticketNo }}</p>
+                <p class="eyebrow">
+                  TICKET {{ selectedTicket.ticketNo }}
+                </p>
                 <h2>{{ selectedTicket.subject }}</h2>
               </div>
-              <span class="status" :class="`status-${selectedTicket.status.toLowerCase()}`">
+              <span
+                class="status"
+                :class="`status-${selectedTicket.status.toLowerCase()}`"
+              >
                 {{ ticketStatusLabels[selectedTicket.status] }}
               </span>
             </div>
@@ -365,10 +523,16 @@ onBeforeUnmount(() => {
                 </div>
                 <p>{{ message.content }}</p>
               </article>
-              <p v-if="!selectedTicket.messages.length" class="muted">
+              <p
+                v-if="!selectedTicket.messages.length"
+                class="muted"
+              >
                 暂无沟通记录。
               </p>
-              <div v-if="selectedTicket.attachments?.length" class="attachments">
+              <div
+                v-if="selectedTicket.attachments?.length"
+                class="attachments"
+              >
                 <a
                   v-for="attachment in selectedTicket.attachments"
                   :key="attachment.id"
@@ -381,7 +545,7 @@ onBeforeUnmount(() => {
                     v-if="attachmentUrls[attachment.id]"
                     :src="attachmentUrls[attachment.id]"
                     :alt="attachment.originalName"
-                  />
+                  >
                   <span>{{ attachment.originalName }}</span>
                 </a>
               </div>
@@ -398,7 +562,7 @@ onBeforeUnmount(() => {
                   maxlength="5000"
                   required
                   placeholder="补充信息或回复售后团队…"
-                ></textarea>
+                />
                 <label class="upload-label">
                   添加图片
                   <input
@@ -406,9 +570,14 @@ onBeforeUnmount(() => {
                     accept="image/jpeg,image/png,image/webp"
                     :disabled="busy"
                     @change="uploadAttachment"
-                  />
+                  >
                 </label>
-                <button class="button primary" :disabled="busy">发送回复</button>
+                <button
+                  class="button primary"
+                  :disabled="busy"
+                >
+                  发送回复
+                </button>
               </form>
               <button
                 v-if="selectedTicket.status === 'RESOLVED'"
@@ -418,12 +587,18 @@ onBeforeUnmount(() => {
               >
                 问题已解决，确认关闭
               </button>
-              <p v-if="selectedTicket.status === 'CLOSED'" class="closed-note">
+              <p
+                v-if="selectedTicket.status === 'CLOSED'"
+                class="closed-note"
+              >
                 此工单已关闭。如需进一步帮助，请提交新的售后申请。
               </p>
             </div>
           </template>
-          <div v-else class="detail-empty">
+          <div
+            v-else
+            class="detail-empty"
+          >
             <span class="detail-art">✳</span>
             <h2>每一步都有记录</h2>
             <p>选择一条售后记录，查看处理进度并与团队沟通。</p>

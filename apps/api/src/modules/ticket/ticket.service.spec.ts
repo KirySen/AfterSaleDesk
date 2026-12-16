@@ -14,6 +14,10 @@ describe('TicketService', () => {
   const findFirst = jest.fn();
   const findMany = jest.fn();
   const count = jest.fn();
+  const findMessages = jest.fn();
+  const findAuditLogs = jest.fn();
+  const findManyUsers = jest.fn();
+  const findManyCustomers = jest.fn();
   const txUpdateMany = jest.fn();
   const txFindFirst = jest.fn();
   const txCreateAudit = jest.fn();
@@ -42,7 +46,10 @@ describe('TicketService', () => {
     );
     service = new TicketService({
       ticket: { findFirst, findMany, count },
-      user: { findFirst },
+      user: { findFirst, findMany: findManyUsers },
+      ticketMessage: { findMany: findMessages },
+      auditLog: { findMany: findAuditLogs },
+      customer: { findMany: findManyCustomers },
       $transaction: transaction,
     } as unknown as PrismaService);
   });
@@ -77,6 +84,70 @@ describe('TicketService', () => {
     expect(findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ tenantId: 'tenant-1' }),
+      }),
+    );
+  });
+
+  it('builds a tenant-scoped employee timeline from messages and audit events', async () => {
+    findFirst.mockResolvedValue({
+      id: 'ticket-1',
+      tenantId: 'tenant-1',
+      status: TicketStatus.IN_PROGRESS,
+      version: 1,
+      assigneeId: 'agent-1',
+    });
+    findMessages.mockResolvedValue([
+      {
+        id: 'message-1',
+        senderType: 'USER',
+        senderId: 'agent-1',
+        content: 'Internal note',
+        isInternal: true,
+        createdAt: new Date('2026-01-01T10:02:00.000Z'),
+      },
+    ]);
+    findAuditLogs.mockResolvedValue([
+      {
+        id: 'audit-1',
+        actorType: 'CUSTOMER',
+        actorRole: null,
+        actorId: 'customer-1',
+        action: 'TICKET_CREATED',
+        metadata: null,
+        createdAt: new Date('2026-01-01T10:00:00.000Z'),
+      },
+    ]);
+    findManyUsers.mockResolvedValue([
+      { id: 'agent-1', email: 'agent@example.com' },
+    ]);
+    findManyCustomers.mockResolvedValue([
+      { id: 'customer-1', name: 'Customer', phone: '+15555550100' },
+    ]);
+
+    const timeline = await service.timeline(actor, 'ticket-1');
+
+    expect(timeline.map((event) => event.id)).toEqual([
+      'audit-1',
+      'message-1',
+    ]);
+    expect(timeline[0]).toMatchObject({
+      actorName: 'Customer',
+      action: 'TICKET_CREATED',
+    });
+    expect(timeline[1]).toMatchObject({
+      actorName: 'agent@example.com',
+      isInternal: true,
+    });
+    expect(findAuditLogs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          tenantId: 'tenant-1',
+          entityType: 'TICKET',
+          entityId: 'ticket-1',
+          action: {
+            notIn: ['TICKET_MESSAGE_ADDED', 'CUSTOMER_MESSAGE_ADDED'],
+          },
+        }),
       }),
     );
   });

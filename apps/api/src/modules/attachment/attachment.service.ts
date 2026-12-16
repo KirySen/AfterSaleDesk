@@ -26,7 +26,12 @@ export interface UploadedImage {
 export class AttachmentService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async addForEmployee(actor: TicketActor, ticketId: string, file?: UploadedImage) {
+  async addForEmployee(
+    actor: TicketActor,
+    ticketId: string,
+    file?: UploadedImage,
+    isInternal = false,
+  ) {
     if (!file) throw new BadRequestException('Image file is required');
     const ticket = await this.prisma.ticket.findFirst({
       where: {
@@ -42,7 +47,14 @@ export class AttachmentService {
       await this.removeFile(file.path);
       throw new NotFoundException('Ticket not found');
     }
-    return this.persist(actor.tenantId, ticket.id, actor.id, 'USER', file);
+    return this.persist(
+      actor.tenantId,
+      ticket.id,
+      actor.id,
+      'USER',
+      file,
+      isInternal,
+    );
   }
 
   async addForCustomer(
@@ -69,6 +81,7 @@ export class AttachmentService {
       customer.id,
       'CUSTOMER',
       file,
+      false,
     );
   }
 
@@ -104,6 +117,7 @@ export class AttachmentService {
         id: attachmentId,
         ticketId,
         tenantId: customer.tenantId,
+        isInternal: false,
         ticket: { customerId: customer.id },
       },
     });
@@ -120,6 +134,7 @@ export class AttachmentService {
     uploaderId: string,
     uploaderType: AttachmentUploaderType,
     file: UploadedImage,
+    isInternal: boolean,
   ) {
     try {
       await this.validateImageFile(file);
@@ -135,6 +150,7 @@ export class AttachmentService {
             originalName,
             mimeType: file.mimetype,
             size: file.size,
+            isInternal,
             uploaderType,
             uploaderId,
           },
@@ -144,6 +160,7 @@ export class AttachmentService {
             originalName: true,
             mimeType: true,
             size: true,
+            isInternal: true,
             createdAt: true,
           },
         });
@@ -167,6 +184,7 @@ export class AttachmentService {
               attachmentId: created.id,
               mimeType: created.mimeType,
               size: created.size,
+              isInternal: created.isInternal,
             },
           },
         });

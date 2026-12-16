@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import {
@@ -11,6 +12,8 @@ import {
   TicketStatus as PrismaTicketStatus,
 } from '@prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { TicketGateway } from '../ticket/ticket.gateway';
+import { TicketSlaQueueService } from '../ticket/ticket-sla-queue.service';
 import {
   assertTicketTransition,
   InvalidTicketTransitionError,
@@ -29,6 +32,7 @@ const publicMessages = {
 } satisfies Prisma.TicketMessageFindManyArgs;
 
 const customerAttachments = {
+  where: { isInternal: false },
   orderBy: { createdAt: Prisma.SortOrder.asc },
   select: {
     id: true,
@@ -42,7 +46,11 @@ const customerAttachments = {
 
 @Injectable()
 export class CustomerTicketService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly gateway?: TicketGateway,
+    @Optional() private readonly slaQueue?: TicketSlaQueueService,
+  ) {}
 
   async list(
     customer: AuthenticatedCustomer,
@@ -143,7 +151,7 @@ export class CustomerTicketService {
     const ticketNo = `AS-${datePart}-${randomUUID().slice(0, 8).toUpperCase()}`;
     const createdAt = new Date();
 
-    return this.prisma.$transaction(async (tx) => {
+    const createdTicket = await this.prisma.$transaction(async (tx) => {
       const ticket = await tx.ticket.create({
         data: {
           tenantId: customer.tenantId,
@@ -191,6 +199,13 @@ export class CustomerTicketService {
       });
       return ticket;
     });
+    await this.slaQueue?.scheduleTicketCheck(
+      customer.tenantId,
+      createdTicket.id,
+      calculateSlaDueAt(TicketPriority.NORMAL, createdAt),
+      createdTicket.version,
+    );
+    return createdTicket;
   }
 
   async addMessage(
@@ -217,7 +232,7 @@ export class CustomerTicketService {
       this.assertTransition(ticket.status, nextStatus);
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const message = await this.prisma.$transaction(async (tx) => {
       const updated = await tx.ticket.updateMany({
         where: {
           id: ticket.id,
@@ -262,6 +277,35 @@ export class CustomerTicketService {
       });
       return message;
     });
+    await this.gateway?.publishMessage({
+      tenantId: customer.tenantId,
+      ticketId: ticket.id,
+      message: {
+        id: message.id,
+        content: message.content,
+        senderId: customer.id,
+        senderType: 'CUSTOMER',
+        isInternal: false,
+        createdAt: message.createdAt,
+      },
+    });
+    if (nextStatus !== ticket.status) {
+      await this.gateway?.publishStatus({
+        tenantId: customer.tenantId,
+        ticketId: ticket.id,
+        status: nextStatus,
+        version: ticket.version + 1,
+      });
+    }
+    if (ticket.status === PrismaTicketStatus.RESOLVED) {
+      await this.slaQueue?.scheduleTicketCheck(
+        customer.tenantId,
+        ticket.id,
+        ticket.slaDueAt,
+        ticket.version + 1,
+      );
+    }
+    return message;
   }
 
   async close(
@@ -278,7 +322,7 @@ export class CustomerTicketService {
     }
     this.assertTransition(ticket.status, PrismaTicketStatus.CLOSED);
 
-    return this.prisma.$transaction(async (tx) => {
+    const closedTicket = await this.prisma.$transaction(async (tx) => {
       const updated = await tx.ticket.updateMany({
         where: {
           id: ticket.id,
@@ -323,6 +367,13 @@ export class CustomerTicketService {
         },
       });
     });
+    await this.gateway?.publishStatus({
+      tenantId: customer.tenantId,
+      ticketId: ticket.id,
+      status: PrismaTicketStatus.CLOSED,
+      version: input.expectedVersion + 1,
+    });
+    return closedTicket;
   }
 
   private async findOwnedTicket(customer: AuthenticatedCustomer, ticketId: string) {
@@ -336,6 +387,7 @@ export class CustomerTicketService {
         id: true,
         status: true,
         version: true,
+        slaDueAt: true,
       },
     });
     if (!ticket) {

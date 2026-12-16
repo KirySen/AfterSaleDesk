@@ -12,7 +12,10 @@ describe('CustomerAuthGuard', () => {
     jest.clearAllMocks();
     guard = new CustomerAuthGuard(
       { verifyAsync } as unknown as JwtService,
-      { customer: { findFirst } } as unknown as PrismaService,
+      {
+        customer: { findFirst },
+        withTenant: async (_tenantId: string, work: () => unknown) => work(),
+      } as unknown as PrismaService,
     );
   });
 

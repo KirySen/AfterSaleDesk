@@ -1,5 +1,6 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
 const TOKEN_KEY = 'aftersale.customer.access-token';
+const REFRESH_KEY = 'aftersale.customer.refresh-token';
 
 export interface CustomerProfile {
   id: string;
@@ -54,17 +55,65 @@ interface Page<T> {
 }
 
 export function getToken() {
-  return localStorage.getItem(TOKEN_KEY);
+  return sessionStorage.getItem(TOKEN_KEY) ?? localStorage.getItem(TOKEN_KEY);
 }
 
-export function setToken(token: string | null) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+export function getRefreshToken() {
+  return sessionStorage.getItem(REFRESH_KEY);
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export function setSession(accessToken: string, refreshToken: string) {
+  sessionStorage.setItem(TOKEN_KEY, accessToken);
+  sessionStorage.setItem(REFRESH_KEY, refreshToken);
+  localStorage.removeItem(TOKEN_KEY);
+}
+
+export function clearSession() {
+  sessionStorage.removeItem(TOKEN_KEY);
+  sessionStorage.removeItem(REFRESH_KEY);
+  localStorage.removeItem(TOKEN_KEY);
+}
+
+let refreshInFlight: Promise<boolean> | null = null;
+
+async function refreshAccessToken(): Promise<boolean> {
+  if (refreshInFlight) return refreshInFlight;
+  const refreshToken = getRefreshToken();
+  if (!refreshToken) return false;
+
+  refreshInFlight = (async () => {
+    try {
+      const response = await fetch(`${API_BASE}/customer/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken }),
+      });
+      if (!response.ok) return false;
+      const session = (await response.json()) as {
+        accessToken: string;
+        refreshToken: string;
+      };
+      setSession(session.accessToken, session.refreshToken);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
+}
+
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  allowRefresh = true,
+  responseType: 'json' | 'blob' = 'json',
+): Promise<T> {
   const headers = new Headers(init.headers);
-  headers.set('Content-Type', 'application/json');
+  if (!(init.body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json');
+  }
   const token = getToken();
   if (token) headers.set('Authorization', `Bearer ${token}`);
 
@@ -72,15 +121,28 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     ...init,
     headers,
   });
+  if (
+    response.status === 401 &&
+    allowRefresh &&
+    !path.startsWith('/customer/auth/login') &&
+    !path.startsWith('/customer/auth/refresh') &&
+    !path.startsWith('/customer/auth/logout')
+  ) {
+    if (await refreshAccessToken()) {
+      return request<T>(path, init, false, responseType);
+    }
+    clearSession();
+    window.dispatchEvent(new Event('aftersale:session-expired'));
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => undefined);
     const message = Array.isArray(body?.message)
       ? body.message.join(', ')
       : body?.message;
-    if (response.status === 401) setToken(null);
     throw new Error(message || `请求失败 (${response.status})`);
   }
   if (response.status === 204) return undefined as T;
+  if (responseType === 'blob') return (await response.blob()) as T;
   return response.json() as Promise<T>;
 }
 
@@ -88,6 +150,7 @@ export const customerApi = {
   async login(input: { tenantId: string; phone: string; password: string }) {
     return request<{
       accessToken: string;
+      refreshToken: string;
       customer: CustomerProfile;
     }>('/customer/auth/login', {
       method: 'POST',
@@ -97,6 +160,17 @@ export const customerApi = {
 
   profile() {
     return request<CustomerProfile>('/customer/auth/me');
+  },
+
+  logout(refreshToken: string) {
+    return request(
+      '/customer/auth/logout',
+      {
+        method: 'POST',
+        body: JSON.stringify({ refreshToken }),
+      },
+      false,
+    );
   },
 
   tickets(page = 1) {
@@ -141,30 +215,20 @@ export const customerApi = {
   async uploadAttachment(ticketId: string, file: File) {
     const formData = new FormData();
     formData.set('file', file);
-    const headers = new Headers();
-    const token = getToken();
-    if (token) headers.set('Authorization', `Bearer ${token}`);
-    const response = await fetch(
-      `${API_BASE}/customer/tickets/${encodeURIComponent(ticketId)}/attachments`,
-      { method: 'POST', headers, body: formData },
+    return request<TicketAttachment>(
+      `/customer/tickets/${encodeURIComponent(ticketId)}/attachments`,
+      { method: 'POST', body: formData },
     );
-    if (!response.ok) {
-      const body = await response.json().catch(() => undefined);
-      throw new Error(body?.message || `上传失败 (${response.status})`);
-    }
-    return response.json() as Promise<TicketAttachment>;
   },
 
   async attachmentUrl(ticketId: string, attachmentId: string) {
-    const headers = new Headers();
-    const token = getToken();
-    if (token) headers.set('Authorization', `Bearer ${token}`);
-    const response = await fetch(
-      `${API_BASE}/customer/tickets/${encodeURIComponent(ticketId)}/attachments/${encodeURIComponent(attachmentId)}`,
-      { headers },
+    const blob = await request<Blob>(
+      `/customer/tickets/${encodeURIComponent(ticketId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      {},
+      true,
+      'blob',
     );
-    if (!response.ok) throw new Error(`图片读取失败 (${response.status})`);
-    return URL.createObjectURL(await response.blob());
+    return URL.createObjectURL(blob);
   },
 };
 

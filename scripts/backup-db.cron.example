@@ -1,0 +1,2 @@
+# Run one daily backup at 02:15 UTC. BACKUP_DIR should be on a persistent disk.
+15 2 * * * cd /opt/aftersale-desk && /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin BACKUP_DIR=/var/backups/aftersale npm run db:backup >> /var/log/aftersale-db-backup.log 2>&1

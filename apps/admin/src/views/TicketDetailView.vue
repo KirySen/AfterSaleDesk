@@ -1,0 +1,668 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { ElMessage } from 'element-plus';
+import { io, type Socket } from 'socket.io-client';
+import {
+  api,
+  getAccessToken,
+  type Employee,
+  type Ticket,
+  type TimelineEvent,
+} from '../api/http';
+import { useAuthStore } from '../stores/auth';
+
+const route = useRoute();
+const router = useRouter();
+const auth = useAuthStore();
+const ticket = ref<Ticket | null>(null);
+const timeline = ref<TimelineEvent[]>([]);
+const agents = ref<Pick<Employee, 'id' | 'email' | 'role'>[]>([]);
+const loading = ref(false);
+const actionLoading = ref(false);
+const reply = ref('');
+const isInternal = ref(false);
+const attachmentIsInternal = ref(false);
+const assigneeId = ref('');
+const attachmentInput = ref<HTMLInputElement | null>(null);
+const aiBusy = ref(false);
+const aiSummary = ref('');
+const aiPriority = ref<Ticket['priority'] | null>(null);
+const aiPriorityReason = ref('');
+const aiPrioritySource = ref('');
+let ticketSocket: Socket | null = null;
+let socketTicketId: string | null = null;
+const ticketId = computed(() => String(route.params.id));
+const isAdmin = computed(() => auth.user?.role === 'ADMIN');
+const canAct = computed(
+  () =>
+    isAdmin.value ||
+    (ticket.value?.assigneeId && ticket.value.assigneeId === auth.user?.id),
+);
+
+const statusNames: Record<string, string> = {
+  OPEN: '待分配',
+  ASSIGNED: '已分配',
+  IN_PROGRESS: '处理中',
+  WAITING_CUSTOMER: '待客户补充',
+  RESOLVED: '已解决',
+  CLOSED: '已关闭',
+};
+const priorityNames: Record<string, string> = {
+  LOW: '低',
+  NORMAL: '普通',
+  HIGH: '高',
+  URGENT: '紧急',
+};
+const actionNames: Record<string, string> = {
+  TICKET_CREATED: '创建工单',
+  TICKET_ASSIGNED: '分配客服',
+  TICKET_STATUS_CHANGED: '更新工单状态',
+  TICKET_MESSAGE_ADDED: '发送工单消息',
+  CUSTOMER_MESSAGE_ADDED: '消费者补充信息',
+  TICKET_CLOSED_BY_CUSTOMER: '消费者确认关闭',
+  TICKET_ATTACHMENT_ADDED: '上传附件',
+};
+
+async function load() {
+  loading.value = true;
+  try {
+    const [details, events] = await Promise.all([
+      api.get<Ticket>(`/tickets/${encodeURIComponent(ticketId.value)}`),
+      api.get<TimelineEvent[]>(
+        `/tickets/${encodeURIComponent(ticketId.value)}/timeline`,
+      ),
+    ]);
+    ticket.value = details;
+    timeline.value = events;
+    assigneeId.value = details.assigneeId ?? '';
+    connectTicketSocket(details.id);
+    if (isAdmin.value && details.status === 'OPEN') {
+      agents.value = await api.get<Pick<Employee, 'id' | 'email' | 'role'>[]>(
+        '/users/agents',
+      );
+    }
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '工单加载失败');
+  } finally {
+    loading.value = false;
+  }
+}
+
+function connectTicketSocket(id: string) {
+  if (ticketSocket?.connected && socketTicketId === id) return;
+  ticketSocket?.disconnect();
+  const token = getAccessToken();
+  if (!token) return;
+
+  socketTicketId = id;
+  ticketSocket = io('/tickets', {
+    path: '/socket.io',
+    auth: { token },
+    reconnection: true,
+  });
+  ticketSocket.on('connect', () => {
+    ticketSocket?.emit('ticket:join', { ticketId: id });
+  });
+  ticketSocket.on('ticket:message', (event: { ticketId: string }) => {
+    if (event.ticketId === ticket.value?.id) void load();
+  });
+  ticketSocket.on('ticket:status', (event: { ticketId: string }) => {
+    if (event.ticketId === ticket.value?.id) void load();
+  });
+  ticketSocket.on('ticket:assigned', (event: { ticketId: string }) => {
+    if (event.ticketId === ticket.value?.id) void load();
+  });
+  ticketSocket.on('disconnect', (reason) => {
+    if (reason === 'io server disconnect') void reauthenticateSocket();
+  });
+  ticketSocket.on('ticket:error', (event: { code: string }) => {
+    ElMessage.warning(`实时订阅失败：${event.code}`);
+  });
+}
+
+async function reauthenticateSocket() {
+  const socket = ticketSocket;
+  if (!socket) return;
+  try {
+    await api.get('/auth/me');
+    if (ticketSocket !== socket) return;
+    socket.auth = { token: getAccessToken() };
+    socket.connect();
+  } catch {
+    auth.clear();
+  }
+}
+
+async function assign() {
+  if (!ticket.value || !assigneeId.value) return;
+  actionLoading.value = true;
+  try {
+    await api.post(`/tickets/${ticket.value.id}/assign`, {
+      assigneeId: assigneeId.value,
+      expectedVersion: ticket.value.version,
+    });
+    ElMessage.success('工单已分配');
+    await load();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '分配失败');
+  } finally {
+    actionLoading.value = false;
+  }
+}
+
+async function claim() {
+  if (!ticket.value) return;
+  actionLoading.value = true;
+  try {
+    await api.post(`/tickets/${ticket.value.id}/claim`, {
+      expectedVersion: ticket.value.version,
+    });
+    ElMessage.success('已接单');
+    await load();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '接单失败');
+  } finally {
+    actionLoading.value = false;
+  }
+}
+
+async function changeStatus(status: Ticket['status']) {
+  if (!ticket.value) return;
+  actionLoading.value = true;
+  try {
+    await api.patch(`/tickets/${ticket.value.id}/status`, {
+      status,
+      expectedVersion: ticket.value.version,
+    });
+    ElMessage.success(`工单状态已更新为${statusNames[status]}`);
+    await load();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '状态更新失败');
+  } finally {
+    actionLoading.value = false;
+  }
+}
+
+async function sendReply() {
+  if (!ticket.value || !reply.value.trim()) return;
+  actionLoading.value = true;
+  try {
+    await api.post(`/tickets/${ticket.value.id}/messages`, {
+      content: reply.value,
+      isInternal: isInternal.value,
+    });
+    reply.value = '';
+    ElMessage.success(isInternal.value ? '内部备注已保存' : '回复已发送');
+    await load();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '消息发送失败');
+  } finally {
+    actionLoading.value = false;
+  }
+}
+
+async function uploadAttachment(event: Event) {
+  if (!ticket.value) return;
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  const form = new FormData();
+  form.append('file', file);
+  form.append('isInternal', String(attachmentIsInternal.value));
+  actionLoading.value = true;
+  try {
+    await api.upload(
+      `/tickets/${ticket.value.id}/attachments`,
+      form,
+    );
+    ElMessage.success('附件上传成功');
+    await load();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '附件上传失败');
+  } finally {
+    actionLoading.value = false;
+    input.value = '';
+  }
+}
+
+async function downloadAttachment(attachment: {
+  id: string;
+  originalName: string;
+}) {
+  if (!ticket.value) return;
+  try {
+    const blob = await api.download(
+      `/tickets/${ticket.value.id}/attachments/${attachment.id}`,
+    );
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = attachment.originalName;
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '附件下载失败');
+  }
+}
+
+async function generateAiSummary() {
+  if (!ticket.value) return;
+  aiBusy.value = true;
+  try {
+    const result = await api.post<{ summary: string }>(
+      `/ai/tickets/${ticket.value.id}/summary`,
+    );
+    aiSummary.value = result.summary;
+  } catch (error) {
+    ElMessage.error(
+      error instanceof Error ? error.message : 'AI 摘要生成失败',
+    );
+  } finally {
+    aiBusy.value = false;
+  }
+}
+
+async function generateAiDraft() {
+  if (!ticket.value) return;
+  aiBusy.value = true;
+  try {
+    const result = await api.post<{ draft: string }>(
+      `/ai/tickets/${ticket.value.id}/reply-draft`,
+    );
+    reply.value = result.draft;
+    isInternal.value = false;
+    ElMessage.success('草稿已生成，请确认后再发送');
+  } catch (error) {
+    ElMessage.error(
+      error instanceof Error ? error.message : 'AI 回复草稿生成失败',
+    );
+  } finally {
+    aiBusy.value = false;
+  }
+}
+
+async function generateAiPriority() {
+  if (!ticket.value) return;
+  aiBusy.value = true;
+  try {
+    const result = await api.post<{
+      suggestedPriority: Ticket['priority'];
+      reason: string;
+      source: string;
+    }>(`/ai/tickets/${ticket.value.id}/priority-suggestion`);
+    aiPriority.value = result.suggestedPriority;
+    aiPriorityReason.value = result.reason;
+    aiPrioritySource.value = result.source;
+  } catch (error) {
+    ElMessage.error(
+      error instanceof Error ? error.message : 'AI 优先级建议失败',
+    );
+  } finally {
+    aiBusy.value = false;
+  }
+}
+
+function timelineDescription(event: TimelineEvent) {
+  if (event.type === 'MESSAGE') {
+    if (event.isInternal) return '添加内部备注';
+    return event.actorType === 'CUSTOMER'
+      ? '消费者发送消息'
+      : '发送公开回复';
+  }
+  return actionNames[event.action] ?? event.action;
+}
+
+watch(ticketId, load);
+onMounted(load);
+onBeforeUnmount(() => ticketSocket?.disconnect());
+</script>
+
+<template>
+  <div
+    v-loading="loading"
+    class="ticket-detail-page"
+  >
+    <div class="detail-back-row">
+      <el-button
+        text
+        @click="router.push('/tickets')"
+      >
+        ← 返回工单列表
+      </el-button>
+      <el-button
+        :loading="loading"
+        @click="load"
+      >
+        刷新
+      </el-button>
+    </div>
+
+    <template v-if="ticket">
+      <section class="page-heading detail-page-heading">
+        <div>
+          <p class="eyebrow">
+            {{ ticket.ticketNo }}
+          </p>
+          <h1>{{ ticket.subject }}</h1>
+          <p>创建于 {{ new Date(ticket.createdAt).toLocaleString('zh-CN') }}</p>
+        </div>
+        <div class="detail-heading-actions">
+          <el-tag
+            size="large"
+            effect="light"
+          >
+            {{ statusNames[ticket.status] }}
+          </el-tag>
+          <el-tag
+            size="large"
+            type="info"
+            effect="light"
+          >
+            {{ priorityNames[ticket.priority] }}优先级
+          </el-tag>
+        </div>
+      </section>
+
+      <div class="ticket-detail-grid">
+        <div class="ticket-main-column">
+          <el-card
+            class="panel-card"
+            shadow="never"
+          >
+            <template #header>
+              <div class="panel-header">
+                <strong>处理时间线</strong><span>{{ timeline.length }} 条记录</span>
+              </div>
+            </template>
+            <el-timeline v-if="timeline.length">
+              <el-timeline-item
+                v-for="event in timeline"
+                :key="`${event.type}-${event.id}`"
+                :timestamp="new Date(event.createdAt).toLocaleString('zh-CN')"
+                placement="top"
+                :type="event.type === 'MESSAGE' && event.isInternal ? 'warning' : 'primary'"
+              >
+                <div class="timeline-event-heading">
+                  <strong>{{ event.actorName }}</strong>
+                  <el-tag
+                    v-if="event.type === 'MESSAGE' && event.isInternal"
+                    size="small"
+                    type="warning"
+                    effect="plain"
+                  >
+                    内部备注
+                  </el-tag>
+                  <span
+                    v-else
+                    class="timeline-action"
+                  >{{ timelineDescription(event) }}</span>
+                </div>
+                <p
+                  v-if="event.type === 'MESSAGE'"
+                  class="timeline-content"
+                >
+                  {{ event.content }}
+                </p>
+                <p
+                  v-else
+                  class="timeline-content audit-content"
+                >
+                  {{ timelineDescription(event) }}
+                  <span v-if="event.metadata?.from && event.metadata?.to">
+                    · {{ statusNames[String(event.metadata.from)] ?? event.metadata.from }} → {{ statusNames[String(event.metadata.to)] ?? event.metadata.to }}
+                  </span>
+                </p>
+              </el-timeline-item>
+            </el-timeline>
+            <el-empty
+              v-else
+              description="暂无工单时间线"
+            />
+          </el-card>
+
+          <el-card
+            class="panel-card reply-card"
+            shadow="never"
+          >
+            <template #header>
+              <div class="panel-header">
+                <strong>回复与内部备注</strong>
+                <span>员工之间可见内部备注</span>
+              </div>
+            </template>
+            <el-input
+              v-model="reply"
+              type="textarea"
+              :rows="4"
+              maxlength="5000"
+              show-word-limit
+              :disabled="ticket.status === 'CLOSED' || !canAct"
+              :placeholder="canAct ? '输入回复内容…' : '请先接单后再处理此工单'"
+            />
+            <div class="reply-actions">
+              <el-checkbox
+                v-model="isInternal"
+                :disabled="ticket.status === 'CLOSED' || !canAct"
+              >
+                仅员工可见（内部备注）
+              </el-checkbox>
+              <el-button
+                type="primary"
+                :loading="actionLoading"
+                :disabled="!canAct || ticket.status === 'CLOSED' || !reply.trim()"
+                @click="sendReply"
+              >
+                {{ isInternal ? '保存内部备注' : '发送公开回复' }}
+              </el-button>
+            </div>
+          </el-card>
+        </div>
+
+        <aside class="ticket-side-column">
+          <el-card
+            class="panel-card ai-card"
+            shadow="never"
+          >
+            <template #header>
+              <div class="panel-header">
+                <strong>AI 助手</strong>
+                <span>仅建议，需人工确认</span>
+              </div>
+            </template>
+            <div class="action-stack">
+              <el-button
+                :loading="aiBusy"
+                @click="generateAiSummary"
+              >
+                生成工单摘要
+              </el-button>
+              <el-button
+                :loading="aiBusy"
+                :disabled="ticket.status === 'CLOSED' || !canAct"
+                @click="generateAiDraft"
+              >
+                生成回复草稿
+              </el-button>
+              <el-button
+                :loading="aiBusy"
+                @click="generateAiPriority"
+              >
+                建议优先级
+              </el-button>
+            </div>
+            <div
+              v-if="aiSummary"
+              class="ai-result"
+            >
+              <strong>工单摘要</strong>
+              <p>{{ aiSummary }}</p>
+            </div>
+            <div
+              v-if="aiPriority"
+              class="ai-result"
+            >
+              <strong>
+                优先级建议：{{ priorityNames[aiPriority] }}（{{ aiPrioritySource === 'AI' ? 'AI' : '规则兜底' }}）
+              </strong>
+              <p>{{ aiPriorityReason }}</p>
+            </div>
+          </el-card>
+          <el-card
+            class="panel-card"
+            shadow="never"
+          >
+            <template #header>
+              <strong>处理操作</strong>
+            </template>
+            <div class="action-stack">
+              <template v-if="ticket.status === 'OPEN' && auth.user?.role === 'ADMIN'">
+                <el-select
+                  v-model="assigneeId"
+                  placeholder="选择客服"
+                >
+                  <el-option
+                    v-for="agent in agents"
+                    :key="agent.id"
+                    :value="agent.id"
+                    :label="agent.email"
+                  />
+                </el-select>
+                <el-button
+                  type="primary"
+                  :disabled="!assigneeId"
+                  :loading="actionLoading"
+                  @click="assign"
+                >
+                  分配客服
+                </el-button>
+              </template>
+              <el-button
+                v-if="ticket.status === 'OPEN' && auth.user?.role === 'AGENT'"
+                type="primary"
+                :loading="actionLoading"
+                @click="claim"
+              >
+                接单
+              </el-button>
+              <el-button
+                v-if="ticket.status === 'ASSIGNED' && canAct"
+                type="primary"
+                :loading="actionLoading"
+                @click="changeStatus('IN_PROGRESS')"
+              >
+                开始处理
+              </el-button>
+              <template v-if="ticket.status === 'IN_PROGRESS' && canAct">
+                <el-button
+                  :loading="actionLoading"
+                  @click="changeStatus('WAITING_CUSTOMER')"
+                >
+                  请求客户补充
+                </el-button>
+                <el-button
+                  type="success"
+                  :loading="actionLoading"
+                  @click="changeStatus('RESOLVED')"
+                >
+                  标记为已解决
+                </el-button>
+              </template>
+              <el-button
+                v-if="auth.user?.role === 'ADMIN' && ['ASSIGNED', 'CLOSED'].includes(ticket.status)"
+                :loading="actionLoading"
+                @click="changeStatus('OPEN')"
+              >
+                退回待分配
+              </el-button>
+            </div>
+          </el-card>
+
+          <el-card
+            class="panel-card"
+            shadow="never"
+          >
+            <template #header>
+              <strong>客户与订单</strong>
+            </template>
+            <dl class="detail-facts">
+              <dt>客户</dt><dd>{{ ticket.customer.name }}</dd>
+              <dt>联系电话</dt><dd>{{ ticket.customer.phone ?? '未填写' }}</dd>
+              <dt>客服</dt><dd>{{ ticket.assignee?.email ?? '待分配' }}</dd>
+              <template v-if="ticket.order">
+                <dt>订单编号</dt><dd>{{ ticket.order.orderNo }}</dd>
+                <dt>订单状态</dt><dd>{{ ticket.order.status }}</dd>
+                <dt>订单金额</dt><dd>{{ ticket.order.amount }}</dd>
+              </template>
+              <template v-else>
+                <dt>关联订单</dt><dd>无</dd>
+              </template>
+            </dl>
+          </el-card>
+
+          <el-card
+            class="panel-card"
+            shadow="never"
+          >
+            <template #header>
+              <div class="panel-header">
+                <strong>图片附件</strong>
+                <div class="attachment-header-actions">
+                  <el-checkbox
+                    v-model="attachmentIsInternal"
+                    size="small"
+                    :disabled="!canAct || ticket.status === 'CLOSED'"
+                  >
+                    内部附件
+                  </el-checkbox>
+                  <el-button
+                    text
+                    type="primary"
+                    :disabled="!canAct || ticket.status === 'CLOSED'"
+                    @click="attachmentInput?.click()"
+                  >
+                    上传
+                  </el-button>
+                </div>
+              </div>
+            </template>
+            <input
+              ref="attachmentInput"
+              class="hidden-file-input"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              @change="uploadAttachment"
+            >
+            <div
+              v-if="ticket.attachments?.length"
+              class="attachment-list"
+            >
+              <button
+                v-for="attachment in ticket.attachments"
+                :key="attachment.id"
+                class="attachment-item"
+                @click="downloadAttachment(attachment)"
+              >
+                <span>▧</span>
+                <span>{{ attachment.originalName }}</span>
+                <el-tag
+                  v-if="attachment.isInternal"
+                  size="small"
+                  type="warning"
+                >
+                  内部
+                </el-tag>
+                <small>{{ Math.ceil(attachment.size / 1024) }} KB</small>
+              </button>
+            </div>
+            <el-empty
+              v-else
+              :image-size="40"
+              description="暂无附件"
+            />
+          </el-card>
+        </aside>
+      </div>
+    </template>
+  </div>
+</template>

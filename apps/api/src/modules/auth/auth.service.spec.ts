@@ -23,6 +23,8 @@ describe('AuthService', () => {
   const txRefreshCreate = jest.fn();
   const txRefreshUpdateMany = jest.fn();
   const transaction = jest.fn();
+  const consumeRateLimit = jest.fn();
+  const resetRateLimit = jest.fn();
   let service: AuthService;
 
   beforeEach(() => {
@@ -45,9 +47,14 @@ describe('AuthService', () => {
           updateMany: refreshUpdateMany,
         },
         $transaction: transaction,
+        withTenant: async (_tenantId: string, work: () => unknown) => work(),
       } as unknown as PrismaService,
       { signAsync, decode } as unknown as JwtService,
       { get: jest.fn().mockReturnValue(604800) } as never,
+      {
+        consume: consumeRateLimit,
+        reset: resetRateLimit,
+      } as never,
     );
     signAsync.mockResolvedValue('signed-access-token');
     decode.mockReturnValue({ iat: 100, exp: 1000 });
@@ -104,6 +111,14 @@ describe('AuthService', () => {
         expiresAt: expect.any(Date),
       }),
     });
+    expect(consumeRateLimit).toHaveBeenCalledWith(
+      'employee',
+      'tenant-1:agent@example.com',
+    );
+    expect(resetRateLimit).toHaveBeenCalledWith(
+      'employee',
+      'tenant-1:agent@example.com',
+    );
   });
 
   it('does not disclose whether an employee exists', async () => {
@@ -200,20 +215,21 @@ describe('AuthService', () => {
     );
   });
 
-  it('logs out only the authenticated user’s refresh token', async () => {
+  it('revokes the refresh token presented at logout', async () => {
     refreshFindUnique.mockResolvedValue({
       id: 'refresh-1',
       userId: 'user-1',
       revokedAt: null,
+      user: { tenantId: 'tenant-1' },
     });
     refreshUpdateMany.mockResolvedValue({ count: 1 });
 
     await expect(
-      service.logout('user-1', 'user-refresh-token-that-is-long'),
+      service.logout('user-refresh-token-that-is-long'),
     ).resolves.toEqual({ success: true });
     expect(refreshUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'refresh-1', userId: 'user-1', revokedAt: null },
+        where: { id: 'refresh-1', revokedAt: null },
       }),
     );
   });

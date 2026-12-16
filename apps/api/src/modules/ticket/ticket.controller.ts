@@ -8,7 +8,13 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiCreatedResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -30,6 +36,8 @@ export class TicketController {
   constructor(private readonly ticketService: TicketService) {}
 
   @Get()
+  @ApiOperation({ summary: '按租户和角色范围分页查询工单' })
+  @ApiOkResponse({ description: '工单分页结果' })
   list(
     @CurrentUser() user: AuthenticatedUser,
     @Query() filters: ListTicketsDto,
@@ -38,6 +46,7 @@ export class TicketController {
   }
 
   @Get(':id')
+  @ApiOperation({ summary: '查询工单详情、客户、订单、消息和附件' })
   findOne(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') ticketId: string,
@@ -45,8 +54,19 @@ export class TicketController {
     return this.ticketService.findOne(user, ticketId);
   }
 
+  @Get(':id/timeline')
+  @ApiOperation({ summary: '查询员工可见的消息和审计时间线' })
+  timeline(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') ticketId: string,
+  ) {
+    return this.ticketService.timeline(user, ticketId);
+  }
+
   @Post(':id/assign')
   @Roles(UserRole.ADMIN)
+  @ApiOperation({ summary: '管理员分配工单给同租户客服' })
+  @ApiCreatedResponse({ description: '工单已分配并写入审计记录' })
   assign(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') ticketId: string,
@@ -57,6 +77,8 @@ export class TicketController {
 
   @Post(':id/claim')
   @Roles(UserRole.AGENT)
+  @ApiOperation({ summary: '客服接单' })
+  @ApiCreatedResponse({ description: '客服已接单' })
   claim(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') ticketId: string,
@@ -66,6 +88,8 @@ export class TicketController {
   }
 
   @Patch(':id/status')
+  @ApiOperation({ summary: '依状态机更新工单状态' })
+  @ApiOkResponse({ description: '成功更新；expectedVersion 用于并发控制' })
   changeStatus(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') ticketId: string,
@@ -75,6 +99,8 @@ export class TicketController {
   }
 
   @Post(':id/messages')
+  @ApiOperation({ summary: '发送公开回复或员工内部备注' })
+  @ApiCreatedResponse({ description: '消息与审计记录已写入' })
   addMessage(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') ticketId: string,

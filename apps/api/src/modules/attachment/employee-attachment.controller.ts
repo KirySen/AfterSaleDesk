@@ -3,19 +3,28 @@ import {
   Get,
   Param,
   Post,
+  Body,
   UploadedFile,
   UseGuards,
   UseInterceptors,
   StreamableFile,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { getImageUploadOptions } from './image-upload.options';
 import { AttachmentService, UploadedImage } from './attachment.service';
+import { EmployeeAttachmentDto } from './dto/employee-attachment.dto';
 
 @ApiTags('Employee Attachments')
 @ApiBearerAuth()
@@ -26,16 +35,35 @@ export class EmployeeAttachmentController {
 
   @Post('tickets/:ticketId/attachments')
   @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: '上传 JPEG、PNG 或 WebP 附件（最大 5 MB）' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        file: { type: 'string', format: 'binary' },
+        isInternal: { type: 'boolean', default: false },
+      },
+      required: ['file'],
+    },
+  })
   @UseInterceptors(FileInterceptor('file', getImageUploadOptions()))
   upload(
     @CurrentUser() user: AuthenticatedUser,
     @Param('ticketId') ticketId: string,
     @UploadedFile() file: UploadedImage,
+    @Body() input: EmployeeAttachmentDto,
   ) {
-    return this.attachments.addForEmployee(user, ticketId, file);
+    return this.attachments.addForEmployee(
+      user,
+      ticketId,
+      file,
+      input.isInternal,
+    );
   }
 
   @Get('tickets/:ticketId/attachments/:attachmentId')
+  @ApiOperation({ summary: '下载员工授权范围内的工单附件' })
+  @ApiOkResponse({ description: '返回图片流' })
   async download(
     @CurrentUser() user: AuthenticatedUser,
     @Param('ticketId') ticketId: string,

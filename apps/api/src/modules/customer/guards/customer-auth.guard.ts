@@ -41,20 +41,22 @@ export class CustomerAuthGuard implements CanActivate {
       throw new UnauthorizedException('Invalid customer token payload');
     }
 
-    const customer = await this.prisma.customer.findFirst({
-      where: {
-        id: payload.sub,
-        tenantId: payload.tenantId,
-        status: CustomerStatus.ACTIVE,
-        tenant: { status: TenantStatus.ACTIVE },
-      },
-      select: {
-        id: true,
-        tenantId: true,
-        name: true,
-        phone: true,
-      },
-    });
+    const customer = await this.prisma.withTenant(payload.tenantId, () =>
+      this.prisma.customer.findFirst({
+        where: {
+          id: payload.sub,
+          tenantId: payload.tenantId,
+          status: CustomerStatus.ACTIVE,
+          tenant: { status: TenantStatus.ACTIVE },
+        },
+        select: {
+          id: true,
+          tenantId: true,
+          name: true,
+          phone: true,
+        },
+      }),
+    );
 
     if (!customer?.phone) {
       throw new UnauthorizedException('Customer account is no longer active');

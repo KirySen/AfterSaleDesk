@@ -1,5 +1,5 @@
 import { Controller, Get, Query, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -18,6 +18,8 @@ export class AuditController {
   constructor(private readonly auditService: AuditService) {}
 
   @Get()
+  @ApiOperation({ summary: '管理员分页查询本租户操作审计记录' })
+  @ApiOkResponse({ description: '审计日志分页结果' })
   list(
     @CurrentUser() user: AuthenticatedUser,
     @Query() filters: ListAuditLogsDto,

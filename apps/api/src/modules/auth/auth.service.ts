@@ -9,6 +9,7 @@ import { Prisma, TenantStatus, UserRole, UserStatus } from '@prisma/client';
 import { compare } from 'bcryptjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/database/prisma.service';
+import { LoginRateLimitService } from '../../common/security/login-rate-limit.service';
 import { LoginDto } from './dto/login.dto';
 import { AccessTokenPayload } from './auth.types';
 
@@ -21,44 +22,53 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly config: ConfigService,
+    private readonly loginRateLimit: LoginRateLimitService,
   ) {}
 
   async login(input: LoginDto) {
     const email = input.email.trim().toLowerCase();
-    const user = await this.prisma.user.findFirst({
-      where: {
-        tenantId: input.tenantId,
-        email,
-        status: UserStatus.ACTIVE,
-        tenant: { status: TenantStatus.ACTIVE },
-      },
-      select: {
-        id: true,
-        tenantId: true,
-        email: true,
-        passwordHash: true,
-        role: true,
-      },
+    const identity = `${input.tenantId}:${email}`;
+    await this.loginRateLimit.consume('employee', identity);
+
+    return this.prisma.withTenant(input.tenantId, async () => {
+      const user = await this.prisma.user.findFirst({
+        where: {
+          tenantId: input.tenantId,
+          email,
+          status: UserStatus.ACTIVE,
+          tenant: { status: TenantStatus.ACTIVE },
+        },
+        select: {
+          id: true,
+          tenantId: true,
+          email: true,
+          passwordHash: true,
+          role: true,
+        },
+      });
+
+      // Keep the response identical for unknown accounts and wrong passwords.
+      const passwordWithinBcryptLimit =
+        Buffer.byteLength(input.password, 'utf8') <= 72;
+      const passwordMatches = await compare(
+        input.password,
+        user && passwordWithinBcryptLimit
+          ? user.passwordHash
+          : DUMMY_PASSWORD_HASH,
+      );
+      if (!user || !passwordWithinBcryptLimit || !passwordMatches) {
+        throw new UnauthorizedException('Invalid tenant, email or password');
+      }
+
+      await this.loginRateLimit.reset('employee', identity);
+      return this.issueSession(user);
     });
-
-    // Keep the response identical for an unknown account and a wrong password.
-    const passwordWithinBcryptLimit =
-      Buffer.byteLength(input.password, 'utf8') <= 72;
-    const passwordMatches = await compare(
-      input.password,
-      user && passwordWithinBcryptLimit
-        ? user.passwordHash
-        : DUMMY_PASSWORD_HASH,
-    );
-    if (!user || !passwordWithinBcryptLimit || !passwordMatches) {
-      throw new UnauthorizedException('Invalid tenant, email or password');
-    }
-
-    return this.issueSession(user);
   }
 
   async refresh(rawToken: string) {
     const tokenHash = this.hashRefreshToken(rawToken);
+    // Refresh tokens are opaque global credentials. Resolve the owning tenant
+    // through the owner connection, then perform all mutations under RLS.
     const stored = await this.prisma.refreshToken.findUnique({
       where: { tokenHash },
       include: { user: { include: { tenant: true } } },
@@ -67,63 +77,66 @@ export class AuthService {
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
 
-    const now = new Date();
-    if (stored.revokedAt || stored.expiresAt <= now) {
-      if (stored.revokedAt) {
+    return this.prisma.withTenant(stored.user.tenantId, async () => {
+      const now = new Date();
+      if (stored.revokedAt || stored.expiresAt <= now) {
+        if (stored.revokedAt) {
+          await this.revokeAllActiveTokens(stored.userId);
+        }
+        throw new UnauthorizedException('Invalid or expired refresh token');
+      }
+      if (
+        stored.user.status !== UserStatus.ACTIVE ||
+        stored.user.tenant.status !== TenantStatus.ACTIVE
+      ) {
         await this.revokeAllActiveTokens(stored.userId);
+        throw new UnauthorizedException('User is no longer authorized');
       }
-      throw new UnauthorizedException('Invalid or expired refresh token');
-    }
-    if (
-      stored.user.status !== UserStatus.ACTIVE ||
-      stored.user.tenant.status !== TenantStatus.ACTIVE
-    ) {
-      await this.revokeAllActiveTokens(stored.userId);
-      throw new UnauthorizedException('User is no longer authorized');
-    }
 
-    const result = await this.prisma.$transaction(async (tx) => {
-      const rotation = await tx.refreshToken.updateMany({
-        where: {
-          id: stored.id,
-          revokedAt: null,
-          expiresAt: { gt: now },
-        },
-        data: { revokedAt: now },
+      const result = await this.prisma.$transaction(async (tx) => {
+        const rotation = await tx.refreshToken.updateMany({
+          where: {
+            id: stored.id,
+            revokedAt: null,
+            expiresAt: { gt: now },
+          },
+          data: { revokedAt: now },
+        });
+        if (rotation.count !== 1) {
+          return null;
+        }
+
+        return this.createSession(tx, stored.user);
       });
-      if (rotation.count !== 1) {
-        return null;
+
+      if (!result) {
+        await this.revokeAllActiveTokens(stored.userId);
+        throw new ConflictException('Refresh token was already used');
       }
-
-      const session = await this.createSession(tx, stored.user);
-      return session;
+      return result;
     });
-
-    if (!result) {
-      // A concurrently replayed token invalidates the remaining sessions for
-      // this account; the original token can never be used twice.
-      await this.revokeAllActiveTokens(stored.userId);
-      throw new ConflictException('Refresh token was already used');
-    }
-    return result;
   }
 
-  async logout(userId: string, rawToken: string) {
+  async logout(rawToken: string) {
     const tokenHash = this.hashRefreshToken(rawToken);
     const stored = await this.prisma.refreshToken.findUnique({
       where: { tokenHash },
-      select: { id: true, userId: true, revokedAt: true },
+      select: {
+        id: true,
+        revokedAt: true,
+        user: { select: { tenantId: true } },
+      },
     });
-    if (!stored || stored.userId !== userId) {
-      throw new UnauthorizedException('Refresh token does not belong to user');
-    }
-    if (!stored.revokedAt) {
-      await this.prisma.refreshToken.updateMany({
-        where: { id: stored.id, userId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-    }
-    return { success: true };
+    if (!stored) throw new UnauthorizedException('Invalid refresh token');
+    return this.prisma.withTenant(stored.user.tenantId, async () => {
+      if (!stored.revokedAt) {
+        await this.prisma.refreshToken.updateMany({
+          where: { id: stored.id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+      return { success: true };
+    });
   }
 
   private async issueSession(user: {

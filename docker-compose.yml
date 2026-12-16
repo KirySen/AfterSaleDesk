@@ -4,11 +4,11 @@ services:
     container_name: aftersale-desk-db
     restart: unless-stopped
     environment:
-      POSTGRES_USER: aftersale
-      POSTGRES_PASSWORD: aftersale_dev
-      POSTGRES_DB: aftersale_desk
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -19,22 +19,154 @@ services:
 
   db-test:
     image: postgres:16-alpine
+    profiles: ["test"]
     container_name: aftersale-desk-test-db
     restart: unless-stopped
     environment:
-      POSTGRES_USER: aftersale
-      POSTGRES_PASSWORD: aftersale_dev
-      POSTGRES_DB: aftersale_test
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: aftersale_test_clean
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres_test_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U aftersale -d aftersale_test"]
+      test: ["CMD-SHELL", "pg_isready -U aftersale -d aftersale_test_clean"]
       interval: 5s
       timeout: 3s
       retries: 10
 
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: api
+      network: host
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env}
+      ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-900}
+      REFRESH_TOKEN_TTL_SECONDS: ${REFRESH_TOKEN_TTL_SECONDS:-604800}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      SLA_QUEUE_ENABLED: ${SLA_QUEUE_ENABLED:-true}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_API_BASE_URL: ${AI_API_BASE_URL:-https://api.openai.com/v1}
+      AI_MODEL: ${AI_MODEL:-gpt-4o-mini}
+      UPLOAD_DIR: ${UPLOAD_DIR:-/workspace/apps/api/uploads}
+      SEED_TENANT_SLUG: ${SEED_TENANT_SLUG:-demo-store}
+      SEED_TENANT_NAME: ${SEED_TENANT_NAME:-演示商户}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@example.com}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+      SEED_AGENT_EMAIL: ${SEED_AGENT_EMAIL:-agent@example.com}
+      SEED_AGENT_PASSWORD: ${SEED_AGENT_PASSWORD:-}
+      SEED_CUSTOMER_NAME: ${SEED_CUSTOMER_NAME:-演示消费者}
+      SEED_CUSTOMER_PHONE: ${SEED_CUSTOMER_PHONE:-+15555550100}
+      SEED_CUSTOMER_PASSWORD: ${SEED_CUSTOMER_PASSWORD:-}
+    volumes:
+      - uploads_data:/workspace/apps/api/uploads
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: migrate
+      network: host
+    restart: "no"
+    command: ["npm", "run", "db:deploy"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env}
+      ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-900}
+      REFRESH_TOKEN_TTL_SECONDS: ${REFRESH_TOKEN_TTL_SECONDS:-604800}
+      UPLOAD_DIR: ${UPLOAD_DIR:-/workspace/apps/api/uploads}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--maxmemory",
+        "128mb",
+        "--maxmemory-policy",
+        "noeviction",
+      ]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  admin:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: admin
+      network: host
+    restart: unless-stopped
+
+  h5:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: h5
+      network: host
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+      admin:
+        condition: service_started
+      h5:
+        condition: service_started
+
 volumes:
   postgres_data:
   postgres_test_data:
+  uploads_data:
+  caddy_data:
+  caddy_config:
+  redis_data:

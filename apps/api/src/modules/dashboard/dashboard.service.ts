@@ -1,29 +1,59 @@
 import { Injectable } from '@nestjs/common';
 import {
-  Prisma,
   TicketPriority,
   TicketStatus,
 } from '@prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
 import { TicketActor } from '../ticket/ticket.service';
-import { summarizeSla } from '../ticket/domain/sla';
 
 @Injectable()
 export class DashboardService {
   constructor(private readonly prisma: PrismaService) {}
 
   async summary(actor: TicketActor) {
-    const tickets = await this.prisma.ticket.findMany({
-      where: { tenantId: actor.tenantId },
-      select: {
-        status: true,
-        priority: true,
-        createdAt: true,
-        slaDueAt: true,
-        firstResponseAt: true,
-        resolvedAt: true,
-      },
-    });
+    const tenantWhere = { tenantId: actor.tenantId };
+    const now = new Date();
+    const [total, statusGroups, priorityGroups, slaRows, overdueOpenCount] =
+      await Promise.all([
+        this.prisma.ticket.count({ where: tenantWhere }),
+        this.prisma.ticket.groupBy({
+          by: ['status'],
+          where: tenantWhere,
+          _count: { _all: true },
+        }),
+        this.prisma.ticket.groupBy({
+          by: ['priority'],
+          where: tenantWhere,
+          _count: { _all: true },
+        }),
+        this.prisma.$queryRaw<
+          Array<{
+            averageFirstResponseMinutes: number | string | null;
+            averageResolutionMinutes: number | string | null;
+            resolvedOnTimeCount: bigint | number;
+            resolvedCount: bigint | number;
+          }>
+        >`
+          SELECT
+            AVG(EXTRACT(EPOCH FROM ("firstResponseAt" - "createdAt")) / 60)
+              FILTER (WHERE "firstResponseAt" IS NOT NULL) AS "averageFirstResponseMinutes",
+            AVG(EXTRACT(EPOCH FROM ("resolvedAt" - "createdAt")) / 60)
+              FILTER (WHERE "resolvedAt" IS NOT NULL) AS "averageResolutionMinutes",
+            COUNT(*) FILTER (
+              WHERE "resolvedAt" IS NOT NULL AND "resolvedAt" <= "slaDueAt"
+            ) AS "resolvedOnTimeCount",
+            COUNT(*) FILTER (WHERE "resolvedAt" IS NOT NULL) AS "resolvedCount"
+          FROM "Ticket"
+          WHERE "tenantId" = ${actor.tenantId}
+        `,
+        this.prisma.ticket.count({
+          where: {
+            ...tenantWhere,
+            status: { notIn: [TicketStatus.RESOLVED, TicketStatus.CLOSED] },
+            slaDueAt: { lt: now },
+          },
+        }),
+      ]);
 
     const byStatus = Object.fromEntries(
       Object.values(TicketStatus).map((status) => [status, 0]),
@@ -31,16 +61,36 @@ export class DashboardService {
     const byPriority = Object.fromEntries(
       Object.values(TicketPriority).map((priority) => [priority, 0]),
     ) as Record<TicketPriority, number>;
-    for (const ticket of tickets) {
-      byStatus[ticket.status] += 1;
-      byPriority[ticket.priority] += 1;
+    for (const group of statusGroups) {
+      byStatus[group.status] = group._count._all;
     }
+    for (const group of priorityGroups) {
+      byPriority[group.priority] = group._count._all;
+    }
+    const sla = slaRows[0];
+    const resolvedCount = Number(sla?.resolvedCount ?? 0);
 
     return {
-      total: tickets.length,
+      total,
       byStatus,
       byPriority,
-      sla: summarizeSla(tickets),
+      sla: {
+        averageFirstResponseMinutes:
+          sla?.averageFirstResponseMinutes == null
+            ? null
+            : Math.round(Number(sla.averageFirstResponseMinutes)),
+        averageResolutionMinutes:
+          sla?.averageResolutionMinutes == null
+            ? null
+            : Math.round(Number(sla.averageResolutionMinutes)),
+        overdueOpenCount,
+        resolvedWithinSlaPercent:
+          resolvedCount === 0
+            ? null
+            : Math.round(
+                (Number(sla?.resolvedOnTimeCount ?? 0) / resolvedCount) * 100,
+              ),
+      },
     };
   }
 }

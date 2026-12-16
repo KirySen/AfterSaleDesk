@@ -64,6 +64,9 @@ describe('CustomerTicketService', () => {
           messages: expect.objectContaining({
             where: { isInternal: false },
           }),
+          attachments: expect.objectContaining({
+            where: { isInternal: false },
+          }),
         }),
       }),
     );

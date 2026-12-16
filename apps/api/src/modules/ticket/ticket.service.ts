@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   Prisma,
@@ -12,6 +13,8 @@ import {
   UserStatus,
 } from '@prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { TicketGateway } from './ticket.gateway';
+import { TicketSlaQueueService } from './ticket-sla-queue.service';
 import {
   assertTicketTransition,
   InvalidTicketTransitionError,
@@ -39,11 +42,28 @@ const ticketDetails = {
   messages: {
     orderBy: { createdAt: Prisma.SortOrder.asc },
   },
+  attachments: {
+    select: {
+      id: true,
+      originalName: true,
+      mimeType: true,
+      size: true,
+      isInternal: true,
+      uploaderType: true,
+      uploaderId: true,
+      createdAt: true,
+    },
+    orderBy: { createdAt: Prisma.SortOrder.asc },
+  },
 } satisfies Prisma.TicketInclude;
 
 @Injectable()
 export class TicketService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly gateway?: TicketGateway,
+    @Optional() private readonly slaQueue?: TicketSlaQueueService,
+  ) {}
 
   async list(actor: TicketActor, filters: ListTicketsDto) {
     const where: Prisma.TicketWhereInput = {
@@ -107,6 +127,101 @@ export class TicketService {
     return ticket;
   }
 
+  async timeline(actor: TicketActor, ticketId: string) {
+    const ticket = await this.findForMutation(actor, ticketId);
+    const [messages, auditLogs] = await Promise.all([
+      this.prisma.ticketMessage.findMany({
+        where: { ticketId: ticket.id },
+        orderBy: { createdAt: Prisma.SortOrder.asc },
+      }),
+      this.prisma.auditLog.findMany({
+        where: {
+          tenantId: actor.tenantId,
+          entityType: 'TICKET',
+          entityId: ticket.id,
+          action: {
+            notIn: ['TICKET_MESSAGE_ADDED', 'CUSTOMER_MESSAGE_ADDED'],
+          },
+        },
+        orderBy: { createdAt: Prisma.SortOrder.asc },
+      }),
+    ]);
+
+    const userIds = new Set<string>();
+    const customerIds = new Set<string>();
+    for (const message of messages) {
+      (message.senderType === 'USER' ? userIds : customerIds).add(
+        message.senderId,
+      );
+    }
+    for (const event of auditLogs) {
+      (event.actorType === 'USER' ? userIds : customerIds).add(event.actorId);
+    }
+    const [users, customers] = await Promise.all([
+      this.prisma.user.findMany({
+        where: { id: { in: [...userIds] }, tenantId: actor.tenantId },
+        select: { id: true, email: true },
+      }),
+      this.prisma.customer.findMany({
+        where: { id: { in: [...customerIds] }, tenantId: actor.tenantId },
+        select: { id: true, name: true, phone: true },
+      }),
+    ]);
+    const userNames = new Map(users.map((user) => [user.id, user.email]));
+    const customerNames = new Map(
+      customers.map((customer) => [
+        customer.id,
+        customer.name || customer.phone || '消费者',
+      ]),
+    );
+
+    return [
+      ...messages.map((message) => ({
+        id: message.id,
+        type: 'MESSAGE' as const,
+        actorType: message.senderType,
+        actorId: message.senderId,
+        actorName:
+          message.senderType === 'USER'
+            ? (userNames.get(message.senderId) ?? '员工')
+            : (customerNames.get(message.senderId) ?? '消费者'),
+        content: message.content,
+        isInternal: message.isInternal,
+        createdAt: message.createdAt,
+      })),
+      ...auditLogs.map((event) => ({
+        id: event.id,
+        type: 'AUDIT' as const,
+        actorType: event.actorType,
+        actorRole: event.actorRole,
+        actorId: event.actorId,
+        actorName:
+          event.actorType === 'USER'
+            ? (userNames.get(event.actorId) ?? '员工')
+            : (customerNames.get(event.actorId) ?? event.actorType),
+        action: event.action,
+        metadata: event.metadata,
+        createdAt: event.createdAt,
+      })),
+    ].sort((left, right) => {
+      const byTime = left.createdAt.getTime() - right.createdAt.getTime();
+      if (byTime !== 0) return byTime;
+      const leftOrder =
+        left.type === 'AUDIT' && left.action === 'TICKET_CREATED'
+          ? 0
+          : left.type === 'AUDIT'
+            ? 1
+            : 2;
+      const rightOrder =
+        right.type === 'AUDIT' && right.action === 'TICKET_CREATED'
+          ? 0
+          : right.type === 'AUDIT'
+            ? 1
+            : 2;
+      return leftOrder - rightOrder;
+    });
+  }
+
   async assign(
     actor: TicketActor,
     ticketId: string,
@@ -141,7 +256,7 @@ export class TicketService {
       throw new BadRequestException('Assignee must be an active user in this tenant');
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const assignedTicket = await this.prisma.$transaction(async (tx) => {
       const updated = await tx.ticket.updateMany({
         where: {
           id: ticket.id,
@@ -167,6 +282,19 @@ export class TicketService {
         include: ticketDetails,
       });
     });
+    await this.gateway?.publishAssignment({
+      tenantId: actor.tenantId,
+      ticketId: ticket.id,
+      assigneeId: assignee.id,
+      version: expectedVersion + 1,
+    });
+    await this.gateway?.publishStatus({
+      tenantId: actor.tenantId,
+      ticketId: ticket.id,
+      status: PrismaTicketStatus.ASSIGNED,
+      version: expectedVersion + 1,
+    });
+    return assignedTicket;
   }
 
   async claim(actor: TicketActor, ticketId: string, expectedVersion: number) {
@@ -187,7 +315,7 @@ export class TicketService {
     this.assertVersion(ticket.version, input.expectedVersion);
     this.assertTransition(ticket.status, input.status);
 
-    return this.prisma.$transaction(async (tx) => {
+    const updatedTicket = await this.prisma.$transaction(async (tx) => {
       const updated = await tx.ticket.updateMany({
         where: {
           id: ticket.id,
@@ -220,6 +348,21 @@ export class TicketService {
         include: ticketDetails,
       });
     });
+    await this.gateway?.publishStatus({
+      tenantId: actor.tenantId,
+      ticketId: ticket.id,
+      status: input.status,
+      version: input.expectedVersion + 1,
+    });
+    if (input.status === PrismaTicketStatus.OPEN) {
+      await this.slaQueue?.scheduleTicketCheck(
+        actor.tenantId,
+        ticket.id,
+        ticket.slaDueAt,
+        input.expectedVersion + 1,
+      );
+    }
+    return updatedTicket;
   }
 
   async addMessage(
@@ -237,7 +380,7 @@ export class TicketService {
       throw new BadRequestException('Message content cannot be empty');
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const message = await this.prisma.$transaction(async (tx) => {
       const reserved = await tx.ticket.updateMany({
         where: {
           id: ticket.id,
@@ -271,6 +414,19 @@ export class TicketService {
       });
       return message;
     });
+    await this.gateway?.publishMessage({
+      tenantId: actor.tenantId,
+      ticketId: ticket.id,
+      message: {
+        id: message.id,
+        content: message.content,
+        senderId: actor.id,
+        senderType: 'USER',
+        isInternal: message.isInternal,
+        createdAt: message.createdAt,
+      },
+    });
+    return message;
   }
 
   private async findForMutation(actor: TicketActor, ticketId: string) {
@@ -284,6 +440,7 @@ export class TicketService {
         assigneeId: true,
         firstResponseAt: true,
         resolvedAt: true,
+        slaDueAt: true,
       },
     });
     if (!ticket) {
