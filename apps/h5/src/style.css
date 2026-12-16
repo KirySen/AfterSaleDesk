@@ -107,6 +107,14 @@ textarea { resize: vertical; line-height: 1.7; }
 .detail-actions { padding-top: 15px; border-top: 1px solid #edf0f4; }
 .reply-form { display: grid; justify-items: start; gap: 10px; }
 .reply-form textarea { margin: 0; }
+.upload-field { width: 100%; }
+.upload-caption { color: #465366; font-size: 12px; font-weight: 600; }
+.upload-control { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; margin: 8px 0 0; padding: 8px 10px; background: white; border: 1px solid #e1e6ed; border-radius: 8px; cursor: pointer; }
+.upload-control:focus-within { border-color: #8398f5; box-shadow: 0 0 0 3px #4263eb16; }
+.upload-button { display: inline-flex; align-items: center; flex: 0 0 auto; height: 30px; padding: 0 12px; color: #3150d5; background: #eef1ff; border-radius: 6px; font-size: 11px; font-weight: 600; }
+.upload-filename { overflow: hidden; color: #7b8798; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.upload-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.reply-actions-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .closed-note { margin: 0; color: #667085; font-size: 11px; }
 .detail-empty { display: grid; flex: 1; align-content: center; justify-items: center; text-align: center; }
 .detail-art { margin-bottom: 15px; color: #9bacf8; font-size: 35px; }

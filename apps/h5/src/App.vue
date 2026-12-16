@@ -34,6 +34,7 @@ const busy = ref(false);
 const errorMessage = ref('');
 const successMessage = ref('');
 const reply = ref('');
+const uploadFileName = ref('');
 const loginForm = reactive({ tenantId: '', phone: '', password: '' });
 const createForm = reactive({ subject: '', description: '', orderId: '' });
 const isLoggedIn = computed(() => profile.value !== null);
@@ -229,6 +230,7 @@ async function uploadAttachment(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file || !selectedTicket.value) return;
+  uploadFileName.value = file.name;
   if (file.size > 5 * 1024 * 1024) {
     showError(new Error('附件不能超过 5 MB'));
     input.value = '';
@@ -245,6 +247,7 @@ async function uploadAttachment(event: Event) {
   } finally {
     busy.value = false;
     input.value = '';
+    uploadFileName.value = '';
   }
 }
 
@@ -661,30 +664,41 @@ onBeforeUnmount(() => {
                   required
                   placeholder="补充信息或回复售后团队…"
                 />
-                <label class="upload-label">
-                  添加附件（图片 / PDF）
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp,application/pdf"
+                <div class="upload-field">
+                  <span class="upload-caption">添加附件（图片 / PDF）</span>
+                  <label class="upload-control">
+                    <span class="upload-button">选择文件</span>
+                    <span class="upload-filename">
+                      {{ uploadFileName || '未选择文件（支持 JPG / PNG / WebP / PDF，最大 5 MB）' }}
+                    </span>
+                    <input
+                      class="upload-input"
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,application/pdf"
+                      :disabled="busy"
+                      @change="uploadAttachment"
+                    >
+                  </label>
+                </div>
+                <div class="reply-actions-row">
+                  <button
+                    type="submit"
+                    class="button primary"
                     :disabled="busy"
-                    @change="uploadAttachment"
                   >
-                </label>
-                <button
-                  class="button primary"
-                  :disabled="busy"
-                >
-                  发送回复
-                </button>
+                    发送回复
+                  </button>
+                  <button
+                    v-if="selectedTicket.status === 'RESOLVED'"
+                    type="button"
+                    class="button secondary"
+                    :disabled="busy"
+                    @click="confirmClose"
+                  >
+                    问题已解决，确认关闭
+                  </button>
+                </div>
               </form>
-              <button
-                v-if="selectedTicket.status === 'RESOLVED'"
-                class="button secondary"
-                :disabled="busy"
-                @click="confirmClose"
-              >
-                问题已解决，确认关闭
-              </button>
               <p
                 v-if="selectedTicket.status === 'CLOSED'"
                 class="closed-note"
