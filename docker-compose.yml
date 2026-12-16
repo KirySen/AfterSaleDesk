@@ -41,7 +41,6 @@ services:
       context: .
       dockerfile: Dockerfile
       target: api
-      network: host
     restart: unless-stopped
     environment:
       NODE_ENV: production
@@ -89,7 +88,6 @@ services:
       context: .
       dockerfile: Dockerfile
       target: migrate
-      network: host
     restart: "no"
     command: ["npm", "run", "db:deploy"]
     environment:
@@ -131,7 +129,6 @@ services:
       context: .
       dockerfile: Dockerfile
       target: admin
-      network: host
     restart: unless-stopped
 
   h5:
@@ -139,7 +136,6 @@ services:
       context: .
       dockerfile: Dockerfile
       target: h5
-      network: host
     restart: unless-stopped
 
   caddy:
