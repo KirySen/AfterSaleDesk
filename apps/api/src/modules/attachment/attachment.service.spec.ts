@@ -110,6 +110,52 @@ describe('AttachmentService', () => {
     );
   });
 
+  it('accepts a PDF attachment and stores its original filename', async () => {
+    const content = Buffer.from('%PDF-1.4 test pdf');
+    const path = join(directory, 'document.pdf');
+    await writeFile(path, content);
+    findTicket.mockResolvedValue({ id: 'ticket-1', status: 'OPEN' });
+    createAttachment.mockResolvedValue({
+      id: 'attachment-pdf',
+      ticketId: 'ticket-1',
+      originalName: '售后说明.pdf',
+      mimeType: 'application/pdf',
+      size: content.length,
+      uploaderType: 'CUSTOMER',
+    });
+    createAudit.mockResolvedValue({});
+
+    await expect(
+      service.addForCustomer(
+        {
+          id: 'customer-1',
+          tenantId: 'tenant-1',
+          name: 'Customer',
+          phone: '+15555550100',
+        },
+        'ticket-1',
+        {
+          filename: 'document.pdf',
+          originalname: '售后说明.pdf',
+          mimetype: 'application/pdf',
+          size: content.length,
+          path,
+        },
+      ),
+    ).resolves.toMatchObject({
+      id: 'attachment-pdf',
+      mimeType: 'application/pdf',
+    });
+    expect(createAttachment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          originalName: '售后说明.pdf',
+          mimeType: 'application/pdf',
+        }),
+      }),
+    );
+  });
+
   it('rejects spoofed image MIME types and removes the temporary file', async () => {
     const file = await createImage(Buffer.from('not a jpeg'));
     findTicket.mockResolvedValue({ id: 'ticket-1', status: 'OPEN' });

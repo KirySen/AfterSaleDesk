@@ -17,12 +17,17 @@ import {
   ticketStatusLabels,
   type CustomerProfile,
   type CustomerTicket,
+  type TicketAttachment,
 } from './api';
 
 const profile = ref<CustomerProfile | null>(null);
 const tickets = ref<CustomerTicket[]>([]);
 const selectedTicket = ref<CustomerTicket | null>(null);
 const attachmentUrls = ref<Record<string, string>>({});
+const previewAttachment = ref<{
+  attachment: TicketAttachment;
+  url: string;
+} | null>(null);
 let ticketSocket: Socket | null = null;
 let socketTicketId: string | null = null;
 const busy = ref(false);
@@ -52,6 +57,7 @@ async function refreshTickets(selectId?: string) {
 
 async function openTicket(id: string) {
   const ticket = await customerApi.ticket(id);
+  previewAttachment.value = null;
   for (const url of Object.values(attachmentUrls.value)) URL.revokeObjectURL(url);
   attachmentUrls.value = {};
   selectedTicket.value = ticket;
@@ -67,6 +73,37 @@ async function openTicket(id: string) {
       result.status === 'fulfilled' ? [result.value] : [],
     ),
   );
+  const failed = loaded.filter((result) => result.status === 'rejected').length;
+  if (failed > 0) {
+    showError(new Error(`有 ${failed} 个附件加载失败，请刷新重试`));
+  }
+}
+
+function openAttachmentPreview(attachment: TicketAttachment) {
+  const url = attachmentUrls.value[attachment.id];
+  if (!url) {
+    showError(new Error('附件仍在加载或加载失败，请刷新重试'));
+    return;
+  }
+  previewAttachment.value = { attachment, url };
+}
+
+function closePreview() {
+  previewAttachment.value = null;
+}
+
+function downloadAttachment(attachment: TicketAttachment) {
+  const url = attachmentUrls.value[attachment.id];
+  if (!url) {
+    showError(new Error('附件仍在加载或加载失败，请刷新重试'));
+    return;
+  }
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = attachment.originalName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
 }
 
 function connectTicketSocket(ticketId: string) {
@@ -193,7 +230,7 @@ async function uploadAttachment(event: Event) {
   const file = input.files?.[0];
   if (!file || !selectedTicket.value) return;
   if (file.size > 5 * 1024 * 1024) {
-    showError(new Error('图片不能超过 5 MB'));
+    showError(new Error('附件不能超过 5 MB'));
     input.value = '';
     return;
   }
@@ -201,7 +238,7 @@ async function uploadAttachment(event: Event) {
   errorMessage.value = '';
   try {
     await customerApi.uploadAttachment(selectedTicket.value.id, file);
-    successMessage.value = '图片已添加到工单';
+    successMessage.value = '附件已添加到工单';
     await refreshTickets(selectedTicket.value.id);
   } catch (error) {
     showError(error);
@@ -213,7 +250,7 @@ async function uploadAttachment(event: Event) {
 
 async function removeAttachment(attachmentId: string) {
   if (!selectedTicket.value) return;
-  if (!window.confirm('确定删除这张图片吗？')) return;
+  if (!window.confirm('确定删除这个附件吗？')) return;
   busy.value = true;
   errorMessage.value = '';
   try {
@@ -221,7 +258,7 @@ async function removeAttachment(attachmentId: string) {
       selectedTicket.value.id,
       attachmentId,
     );
-    successMessage.value = '图片已删除';
+    successMessage.value = '附件已删除';
     await refreshTickets(selectedTicket.value.id);
   } catch (error) {
     showError(error);
@@ -555,33 +592,59 @@ onBeforeUnmount(() => {
                 <div
                   v-for="attachment in selectedTicket.attachments"
                   :key="attachment.id"
-                  class="attachment-row"
+                  class="attachment-card"
                 >
-                  <a
+                  <button
+                    type="button"
                     class="attachment-preview"
-                    :href="attachmentUrls[attachment.id]"
-                    target="_blank"
-                    rel="noreferrer"
+                    @click="openAttachmentPreview(attachment)"
                   >
                     <img
-                      v-if="attachmentUrls[attachment.id]"
+                      v-if="
+                        attachment.mimeType.startsWith('image/') &&
+                          attachmentUrls[attachment.id]
+                      "
                       :src="attachmentUrls[attachment.id]"
                       :alt="attachment.originalName"
                     >
-                    <span>{{ attachment.originalName }}</span>
-                  </a>
-                  <button
-                    v-if="
-                      attachment.uploaderType === 'CUSTOMER' &&
-                        selectedTicket.status !== 'CLOSED'
-                    "
-                    type="button"
-                    class="attachment-delete"
-                    :disabled="busy"
-                    @click="removeAttachment(attachment.id)"
-                  >
-                    删除
+                    <span
+                      v-else
+                      class="attachment-file-icon"
+                    >
+                      {{ attachment.mimeType === 'application/pdf' ? 'PDF' : '▧' }}
+                    </span>
+                    <span class="attachment-name">{{ attachment.originalName }}</span>
                   </button>
+                  <div class="attachment-actions">
+                    <button
+                      type="button"
+                      class="attachment-action"
+                      :disabled="busy"
+                      @click="openAttachmentPreview(attachment)"
+                    >
+                      查看
+                    </button>
+                    <button
+                      type="button"
+                      class="attachment-action"
+                      :disabled="busy"
+                      @click="downloadAttachment(attachment)"
+                    >
+                      下载
+                    </button>
+                    <button
+                      v-if="
+                        attachment.uploaderType === 'CUSTOMER' &&
+                          selectedTicket.status !== 'CLOSED'
+                      "
+                      type="button"
+                      class="attachment-delete"
+                      :disabled="busy"
+                      @click="removeAttachment(attachment.id)"
+                    >
+                      删除
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -599,10 +662,10 @@ onBeforeUnmount(() => {
                   placeholder="补充信息或回复售后团队…"
                 />
                 <label class="upload-label">
-                  添加图片
+                  添加附件（图片 / PDF）
                   <input
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
+                    accept="image/jpeg,image/png,image/webp,application/pdf"
                     :disabled="busy"
                     @change="uploadAttachment"
                   >
@@ -641,6 +704,49 @@ onBeforeUnmount(() => {
         </section>
       </div>
     </section>
+
+    <div
+      v-if="previewAttachment"
+      class="preview-backdrop"
+      @click.self="closePreview"
+    >
+      <div class="preview-dialog">
+        <header class="preview-header">
+          <strong>{{ previewAttachment.attachment.originalName }}</strong>
+          <div class="preview-actions">
+            <button
+              type="button"
+              class="attachment-action"
+              @click="downloadAttachment(previewAttachment.attachment)"
+            >
+              下载
+            </button>
+            <button
+              type="button"
+              class="attachment-action"
+              @click="closePreview"
+            >
+              关闭
+            </button>
+          </div>
+        </header>
+        <div class="preview-body">
+          <img
+            v-if="previewAttachment.attachment.mimeType.startsWith('image/')"
+            :src="previewAttachment.url"
+            :alt="previewAttachment.attachment.originalName"
+          >
+          <iframe
+            v-else-if="previewAttachment.attachment.mimeType === 'application/pdf'"
+            :src="previewAttachment.url"
+            :title="previewAttachment.attachment.originalName"
+          />
+          <p v-else>
+            此文件类型暂不支持在线预览，请下载后查看。
+          </p>
+        </div>
+      </div>
+    </div>
 
     <footer>
       <span>AFTERSALE DESK</span>

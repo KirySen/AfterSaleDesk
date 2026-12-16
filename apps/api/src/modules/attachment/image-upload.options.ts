@@ -30,6 +30,7 @@ export const ALLOWED_IMAGE_TYPES = new Set([
   'image/jpeg',
   'image/png',
   'image/webp',
+  'application/pdf',
 ]);
 
 export function getImageUploadOptions() {
@@ -48,7 +49,9 @@ export function getImageUploadOptions() {
             ? '.jpg'
             : file.mimetype === 'image/png'
               ? '.png'
-              : '.webp';
+              : file.mimetype === 'application/pdf'
+                ? '.pdf'
+                : '.webp';
         callback(null, `${randomUUID()}${extension}`);
       },
     }),
@@ -60,7 +63,9 @@ export function getImageUploadOptions() {
     ) => {
       if (!ALLOWED_IMAGE_TYPES.has(file.mimetype)) {
         callback(
-          new BadRequestException('Only JPEG, PNG and WebP images are allowed'),
+          new BadRequestException(
+            'Only JPEG, PNG, WebP images and PDF files are allowed',
+          ),
           false,
         );
         return;

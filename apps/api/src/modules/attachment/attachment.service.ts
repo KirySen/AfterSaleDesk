@@ -37,7 +37,7 @@ export class AttachmentService {
     file?: UploadedImage,
     isInternal = false,
   ) {
-    if (!file) throw new BadRequestException('Image file is required');
+    if (!file) throw new BadRequestException('File is required');
     const ticket = await this.prisma.ticket.findFirst({
       where: {
         id: ticketId,
@@ -67,7 +67,7 @@ export class AttachmentService {
     ticketId: string,
     file?: UploadedImage,
   ) {
-    if (!file) throw new BadRequestException('Image file is required');
+    if (!file) throw new BadRequestException('File is required');
     const ticket = await this.prisma.ticket.findFirst({
       where: {
         id: ticketId,
@@ -331,11 +331,14 @@ export class AttachmentService {
       file.size <= 0 ||
       file.size > MAX_IMAGE_BYTES
     ) {
-      throw new BadRequestException('Invalid image type or size');
+      throw new BadRequestException('Invalid attachment type or size');
     }
 
     const buffer = await fs.readFile(file.path);
     const signatureMatches =
+      (file.mimetype === 'application/pdf' &&
+        buffer.length >= 5 &&
+        buffer.subarray(0, 5).equals(Buffer.from('%PDF-'))) ||
       (file.mimetype === 'image/jpeg' &&
         buffer.length >= 3 &&
         buffer[0] === 0xff &&
@@ -349,7 +352,7 @@ export class AttachmentService {
         buffer.toString('ascii', 0, 4) === 'RIFF' &&
         buffer.toString('ascii', 8, 12) === 'WEBP');
     if (!signatureMatches) {
-      throw new BadRequestException('Image content does not match its MIME type');
+      throw new BadRequestException('File content does not match its MIME type');
     }
   }
 

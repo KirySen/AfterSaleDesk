@@ -36,7 +36,7 @@ export class EmployeeAttachmentController {
 
   @Post('tickets/:ticketId/attachments')
   @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: '上传 JPEG、PNG 或 WebP 附件（最大 5 MB）' })
+  @ApiOperation({ summary: '上传 JPEG、PNG、WebP 图片或 PDF 附件（最大 5 MB）' })
   @ApiBody({
     schema: {
       type: 'object',

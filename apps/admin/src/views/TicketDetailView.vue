@@ -25,6 +25,10 @@ const isInternal = ref(false);
 const attachmentIsInternal = ref(false);
 const assigneeId = ref('');
 const attachmentInput = ref<HTMLInputElement | null>(null);
+const previewAttachment = ref<{
+  attachment: { id: string; originalName: string; mimeType: string };
+  url: string;
+} | null>(null);
 const aiBusy = ref(false);
 const aiSummary = ref('');
 const aiSummarySource = ref('');
@@ -247,6 +251,33 @@ async function downloadAttachment(attachment: {
   }
 }
 
+async function previewAttachmentFile(attachment: {
+  id: string;
+  originalName: string;
+  mimeType: string;
+}) {
+  if (!ticket.value) return;
+  try {
+    const blob = await api.download(
+      `/tickets/${ticket.value.id}/attachments/${attachment.id}`,
+    );
+    closeAttachmentPreview();
+    previewAttachment.value = {
+      attachment,
+      url: URL.createObjectURL(blob),
+    };
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '附件预览失败');
+  }
+}
+
+function closeAttachmentPreview() {
+  if (previewAttachment.value) {
+    URL.revokeObjectURL(previewAttachment.value.url);
+    previewAttachment.value = null;
+  }
+}
+
 async function deleteAttachment(attachment: {
   id: string;
   originalName: string;
@@ -363,7 +394,10 @@ function timelineDescription(event: TimelineEvent) {
 
 watch(ticketId, load);
 onMounted(load);
-onBeforeUnmount(() => ticketSocket?.disconnect());
+onBeforeUnmount(() => {
+  ticketSocket?.disconnect();
+  closeAttachmentPreview();
+});
 </script>
 
 <template>
@@ -660,7 +694,7 @@ onBeforeUnmount(() => ticketSocket?.disconnect());
           >
             <template #header>
               <div class="panel-header">
-                <strong>图片附件</strong>
+                <strong>附件</strong>
                 <div class="attachment-header-actions">
                   <el-checkbox
                     v-model="attachmentIsInternal"
@@ -684,7 +718,7 @@ onBeforeUnmount(() => ticketSocket?.disconnect());
               ref="attachmentInput"
               class="hidden-file-input"
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept="image/jpeg,image/png,image/webp,application/pdf"
               @change="uploadAttachment"
             >
             <div
@@ -698,9 +732,10 @@ onBeforeUnmount(() => ticketSocket?.disconnect());
               >
                 <button
                   class="attachment-item"
-                  @click="downloadAttachment(attachment)"
+                  title="点击预览"
+                  @click="previewAttachmentFile(attachment)"
                 >
-                  <span>▧</span>
+                  <span>{{ attachment.mimeType === 'application/pdf' ? 'PDF' : '▧' }}</span>
                   <span>{{ attachment.originalName }}</span>
                   <el-tag
                     v-if="attachment.isInternal"
@@ -711,6 +746,14 @@ onBeforeUnmount(() => ticketSocket?.disconnect());
                   </el-tag>
                   <small>{{ Math.ceil(attachment.size / 1024) }} KB</small>
                 </button>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  @click="downloadAttachment(attachment)"
+                >
+                  下载
+                </el-button>
                 <el-button
                   link
                   type="danger"
@@ -733,5 +776,46 @@ onBeforeUnmount(() => ticketSocket?.disconnect());
         </aside>
       </div>
     </template>
+
+    <div
+      v-if="previewAttachment"
+      class="preview-backdrop"
+      @click.self="closeAttachmentPreview"
+    >
+      <div class="preview-dialog">
+        <header class="preview-header">
+          <strong>{{ previewAttachment.attachment.originalName }}</strong>
+          <div class="preview-actions">
+            <el-button
+              size="small"
+              @click="downloadAttachment(previewAttachment.attachment)"
+            >
+              下载
+            </el-button>
+            <el-button
+              size="small"
+              @click="closeAttachmentPreview"
+            >
+              关闭
+            </el-button>
+          </div>
+        </header>
+        <div class="preview-body">
+          <img
+            v-if="previewAttachment.attachment.mimeType.startsWith('image/')"
+            :src="previewAttachment.url"
+            :alt="previewAttachment.attachment.originalName"
+          >
+          <iframe
+            v-else-if="previewAttachment.attachment.mimeType === 'application/pdf'"
+            :src="previewAttachment.url"
+            :title="previewAttachment.attachment.originalName"
+          />
+          <p v-else>
+            此文件类型暂不支持在线预览，请下载后查看。
+          </p>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

@@ -33,7 +33,7 @@ export class CustomerAttachmentController {
 
   @Post(':ticketId/attachments')
   @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: '上传消费者本人售后工单图片附件（最大 5 MB）' })
+  @ApiOperation({ summary: '上传消费者本人售后工单图片或 PDF 附件（最大 5 MB）' })
   @ApiBody({
     schema: {
       type: 'object',
