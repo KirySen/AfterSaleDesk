@@ -42,6 +42,13 @@ async function signOut() {
           <span class="nav-glyph">▦</span>运营看板
         </router-link>
         <router-link
+          v-if="isAdmin"
+          to="/storefront"
+          :class="{ active: route.path.startsWith('/storefront') }"
+        >
+          <span class="nav-glyph">▣</span>品牌商城
+        </router-link>
+        <router-link
           to="/tickets"
           :class="{ active: route.path.startsWith('/tickets') }"
         >
@@ -90,7 +97,7 @@ async function signOut() {
     <div class="main-shell">
       <header class="admin-topbar">
         <div class="breadcrumb">
-          AfterSale Desk <span>/</span> {{ route.meta.title ?? (route.path.startsWith('/tickets') ? '售后工单' : route.path === '/dashboard' ? '运营看板' : '工作台') }}
+          AfterSale Desk <span>/</span> {{ route.meta.title ?? (route.path.startsWith('/tickets') ? '售后工单' : route.path === '/dashboard' ? '运营看板' : route.path.startsWith('/storefront') ? '品牌商城' : '工作台') }}
         </div>
         <div class="topbar-user">
           <span class="role-badge">{{ auth.user?.role === 'ADMIN' ? '管理员' : '客服' }}</span>

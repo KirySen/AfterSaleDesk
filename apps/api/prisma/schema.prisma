@@ -96,6 +96,13 @@ enum FollowUpStatus {
   CANCELLED
 }
 
+enum ProductAvailability {
+  IN_STOCK
+  SOLD_OUT
+  PREORDER
+  INQUIRY
+}
+
 model Tenant {
   id        String       @id @default(cuid())
   name      String
@@ -112,6 +119,10 @@ model Tenant {
   attachments       Attachment[]
   knowledgeArticles KnowledgeArticle[]
   erpConnections    ErpConnection[]
+  storefrontSetting StorefrontSetting?
+  productCategories ProductCategory[]
+  products          Product[]
+  announcements     StorefrontAnnouncement[]
 }
 
 model User {
@@ -455,4 +466,92 @@ model FollowUpTask {
   @@index([tenantId, status, dueAt])
   @@index([tenantId, assigneeId, status])
   @@index([tenantId, customerId, status])
+}
+
+model StorefrontSetting {
+  id                     String   @id @default(cuid())
+  tenantId               String   @unique
+  brandName              String
+  brandMark              String   @default("岚")
+  tagline                String   @default("")
+  heroBadge              String   @default("")
+  heroTitle              String   @default("")
+  heroSubtitle           String   @default("")
+  serviceNotice          String   @default("")
+  serviceHours           String   @default("每日 09:00 - 21:00")
+  onlineSalesEnabled     Boolean  @default(false)
+  onlineSalesApprovalRef String?
+  onlineSalesMarket      String?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+}
+
+model ProductCategory {
+  id          String   @id @default(cuid())
+  tenantId    String
+  name        String
+  slug        String
+  description String?
+  icon        String?
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  products Product[]
+
+  @@unique([tenantId, slug])
+  @@unique([tenantId, id])
+  @@index([tenantId, isActive, sortOrder])
+}
+
+model Product {
+  id             String              @id @default(cuid())
+  tenantId       String
+  categoryId     String
+  name           String
+  slug           String
+  subtitle       String?
+  description    String
+  brand          String?
+  origin         String?
+  spec           String?
+  referencePrice Decimal?            @db.Decimal(12, 2)
+  currency       String              @default("CNY")
+  availability   ProductAvailability @default(IN_STOCK)
+  imageUrl       String?
+  gallery        Json?
+  tags           Json?
+  isFeatured     Boolean             @default(false)
+  isActive       Boolean             @default(true)
+  sortOrder      Int                 @default(0)
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  tenant   Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  category ProductCategory @relation(fields: [tenantId, categoryId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, slug])
+  @@unique([tenantId, id])
+  @@index([tenantId, isActive, sortOrder])
+  @@index([tenantId, categoryId, isActive])
+  @@index([tenantId, isFeatured, isActive])
+}
+
+model StorefrontAnnouncement {
+  id        String   @id @default(cuid())
+  tenantId  String
+  title     String
+  content   String
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, isActive, sortOrder])
 }

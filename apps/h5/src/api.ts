@@ -9,6 +9,96 @@ export interface CustomerProfile {
   phone: string;
 }
 
+export type ProductAvailability =
+  | 'IN_STOCK'
+  | 'SOLD_OUT'
+  | 'PREORDER'
+  | 'INQUIRY';
+
+export interface StorefrontTenant {
+  id: string;
+  name: string;
+  slug: string;
+}
+
+export interface StorefrontSettings {
+  brandName: string;
+  brandMark: string;
+  tagline: string;
+  heroBadge: string;
+  heroTitle: string;
+  heroSubtitle: string;
+  serviceNotice: string;
+  serviceHours: string;
+}
+
+export interface StorefrontOnlineSales {
+  enabled: boolean;
+  checkoutAvailable: boolean;
+  message: string;
+}
+
+export interface StorefrontAnnouncement {
+  id: string;
+  title: string;
+  content: string;
+  sortOrder: number;
+  isActive?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface StorefrontCategory {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  icon: string | null;
+  sortOrder: number;
+  productCount: number;
+}
+
+export interface StorefrontProduct {
+  id?: string;
+  name: string;
+  slug: string;
+  subtitle: string | null;
+  description: string;
+  brand: string | null;
+  origin: string | null;
+  spec: string | null;
+  referencePrice: string | number | null;
+  currency: string;
+  availability: ProductAvailability;
+  imageUrl: string | null;
+  gallery: string[];
+  tags: string[];
+  isFeatured: boolean;
+  sortOrder: number;
+  category: {
+    id: string;
+    name: string;
+    slug: string;
+    icon?: string | null;
+  };
+}
+
+export interface StorefrontProductDetail extends StorefrontProduct {
+  related: StorefrontProduct[];
+}
+
+export interface StorefrontHome {
+  tenant: StorefrontTenant;
+  settings: StorefrontSettings;
+  onlineSales: StorefrontOnlineSales;
+  announcements: StorefrontAnnouncement[];
+  categories: StorefrontCategory[];
+  featuredProducts: StorefrontProduct[];
+  hotProducts: StorefrontProduct[];
+  heroProduct: StorefrontProduct | null;
+  productCount: number;
+}
+
 export interface TicketMessage {
   id: string;
   content: string;
@@ -304,6 +394,47 @@ export const customerApi = {
     );
     return URL.createObjectURL(blob);
   },
+};
+
+export const storefrontApi = {
+  home(tenantRef: string) {
+    return request<StorefrontHome>(
+      `/storefront/${encodeURIComponent(tenantRef)}/home`,
+    );
+  },
+
+  categories(tenantRef: string) {
+    return request<StorefrontCategory[]>(
+      `/storefront/${encodeURIComponent(tenantRef)}/categories`,
+    );
+  },
+
+  products(
+    tenantRef: string,
+    query: { category?: string; keyword?: string; page?: number; pageSize?: number } = {},
+  ) {
+    const search = new URLSearchParams();
+    if (query.category) search.set('category', query.category);
+    if (query.keyword) search.set('keyword', query.keyword);
+    search.set('page', String(query.page ?? 1));
+    search.set('pageSize', String(query.pageSize ?? 12));
+    return request<Page<StorefrontProduct>>(
+      `/storefront/${encodeURIComponent(tenantRef)}/products?${search}`,
+    );
+  },
+
+  product(tenantRef: string, slugOrId: string) {
+    return request<StorefrontProductDetail>(
+      `/storefront/${encodeURIComponent(tenantRef)}/products/${encodeURIComponent(slugOrId)}`,
+    );
+  },
+};
+
+export const availabilityLabels: Record<ProductAvailability, string> = {
+  IN_STOCK: '现货展示',
+  SOLD_OUT: '暂时售罄',
+  PREORDER: '预售说明',
+  INQUIRY: '咨询可选',
 };
 
 export const ticketStatusLabels: Record<CustomerTicket['status'], string> = {

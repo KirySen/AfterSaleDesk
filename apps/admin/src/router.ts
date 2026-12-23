@@ -32,6 +32,11 @@ export const router = createRouter({
           meta: { title: '工单详情' },
         },
         {
+          path: 'storefront',
+          component: () => import('./views/StorefrontView.vue'),
+          meta: { adminOnly: true, title: '品牌商城' },
+        },
+        {
           path: 'orders',
           component: () => import('./views/OrderListView.vue'),
           meta: { title: '订单中心' },

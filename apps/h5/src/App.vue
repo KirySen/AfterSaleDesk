@@ -1,907 +1,920 @@
 <script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import {
-  computed,
-  onBeforeUnmount,
-  onMounted,
-  reactive,
-  ref,
-  watch,
-} from 'vue';
-import { io, type Socket } from 'socket.io-client';
-import {
-  afterSaleStatusLabels,
-  afterSaleTypeLabels,
-  customerApi,
-  clearSession,
-  getRefreshToken,
-  getToken,
-  orderStatusLabels,
-  setSession,
-  ticketStatusLabels,
-  type CustomerOrder,
-  type CustomerProfile,
-  type CustomerTicket,
-  type TicketAttachment,
+  storefrontApi,
+  type StorefrontHome,
+  type StorefrontProduct,
+  type StorefrontProductDetail,
 } from './api';
+import ProductCard from './components/ProductCard.vue';
+import ProductDetailSheet from './components/ProductDetailSheet.vue';
+import ProductVisual from './components/ProductVisual.vue';
+import SupportWorkspace, {
+  type SupportDraft,
+} from './components/SupportWorkspace.vue';
 
-const profile = ref<CustomerProfile | null>(null);
-const tickets = ref<CustomerTicket[]>([]);
-const orders = ref<CustomerOrder[]>([]);
-const selectedTicket = ref<CustomerTicket | null>(null);
-const attachmentUrls = ref<Record<string, string>>({});
-const previewAttachment = ref<{
-  attachment: TicketAttachment;
-  url: string;
-} | null>(null);
-let ticketSocket: Socket | null = null;
-let socketTicketId: string | null = null;
-const busy = ref(false);
-const errorMessage = ref('');
-const successMessage = ref('');
-const reply = ref('');
-const uploadFileName = ref('');
-const loginForm = reactive({ tenantId: '', phone: '', password: '' });
-const createForm = reactive({ subject: '', description: '', orderId: '' });
-const isLoggedIn = computed(() => profile.value !== null);
+type TabKey = 'home' | 'catalog' | 'favorites' | 'service';
 
-function showError(error: unknown) {
-  errorMessage.value =
-    error instanceof Error ? error.message : '操作失败，请稍后重试';
-  successMessage.value = '';
-}
+const TENANT_KEY = 'aftersale.storefront.tenant';
+const FAVORITES_PREFIX = 'aftersale.storefront.favorites.';
+const DEFAULT_TENANT =
+  (import.meta.env.VITE_STOREFRONT_TENANT as string | undefined) ||
+  'demo-store';
 
-async function refreshOrders() {
-  const result = await customerApi.orders();
-  orders.value = result.items;
-}
-
-async function refreshWorkspace(selectId?: string) {
-  await Promise.all([refreshTickets(selectId), refreshOrders()]);
-}
-
-async function refreshTickets(selectId?: string) {
-  const result = await customerApi.tickets();
-  tickets.value = result.items;
-  const nextId = selectId ?? selectedTicket.value?.id;
-  if (nextId && tickets.value.some((ticket) => ticket.id === nextId)) {
-    await openTicket(nextId);
-  } else {
-    selectedTicket.value = null;
-  }
-}
-
-async function openTicket(id: string) {
-  const ticket = await customerApi.ticket(id);
-  previewAttachment.value = null;
-  for (const url of Object.values(attachmentUrls.value)) URL.revokeObjectURL(url);
-  attachmentUrls.value = {};
-  selectedTicket.value = ticket;
-  connectTicketSocket(id);
-  const loaded = await Promise.allSettled(
-    (ticket.attachments ?? []).map(async (attachment) => [
-      attachment.id,
-      await customerApi.attachmentUrl(ticket.id, attachment.id),
-    ] as const),
+function initialTenantRef() {
+  const fromUrl = new URLSearchParams(window.location.search).get('tenant');
+  return (
+    fromUrl?.trim() ||
+    localStorage.getItem(TENANT_KEY) ||
+    DEFAULT_TENANT
   );
-  attachmentUrls.value = Object.fromEntries(
-    loaded.flatMap((result) =>
-      result.status === 'fulfilled' ? [result.value] : [],
-    ),
-  );
-  const failed = loaded.filter((result) => result.status === 'rejected').length;
-  if (failed > 0) {
-    showError(new Error(`有 ${failed} 个附件加载失败，请刷新重试`));
-  }
 }
 
-function openAttachmentPreview(attachment: TicketAttachment) {
-  const url = attachmentUrls.value[attachment.id];
-  if (!url) {
-    showError(new Error('附件仍在加载或加载失败，请刷新重试'));
-    return;
-  }
-  previewAttachment.value = { attachment, url };
-}
+const tenantRef = ref(initialTenantRef());
+const tenantInput = ref(tenantRef.value);
+const home = ref<StorefrontHome | null>(null);
+const loading = ref(true);
+const loadError = ref('');
+const activeTab = ref<TabKey>('home');
 
-function closePreview() {
-  previewAttachment.value = null;
-}
-
-function downloadAttachment(attachment: TicketAttachment) {
-  const url = attachmentUrls.value[attachment.id];
-  if (!url) {
-    showError(new Error('附件仍在加载或加载失败，请刷新重试'));
-    return;
-  }
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = attachment.originalName;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-}
-
-function connectTicketSocket(ticketId: string) {
-  if (ticketSocket?.connected && socketTicketId === ticketId) return;
-  ticketSocket?.disconnect();
-  const token = getToken();
-  if (!token) return;
-
-  socketTicketId = ticketId;
-  ticketSocket = io('/tickets', {
-    path: '/socket.io',
-    auth: { token },
-    reconnection: true,
-  });
-  ticketSocket.on('connect', () => {
-    ticketSocket?.emit('ticket:join', { ticketId });
-  });
-  ticketSocket.on('ticket:message', (event: { ticketId: string }) => {
-    if (event.ticketId === selectedTicket.value?.id) {
-      void refreshTickets(event.ticketId);
-    }
-  });
-  ticketSocket.on('ticket:status', (event: { ticketId: string }) => {
-    if (event.ticketId === selectedTicket.value?.id) {
-      void refreshTickets(event.ticketId);
-    }
-  });
-  ticketSocket.on('disconnect', (reason) => {
-    if (reason === 'io server disconnect') void reauthenticateTicketSocket();
-  });
-}
-
-async function reauthenticateTicketSocket() {
-  const socket = ticketSocket;
-  if (!socket) return;
-  try {
-    await customerApi.profile();
-    if (ticketSocket !== socket) return;
-    socket.auth = { token: getToken() };
-    socket.connect();
-  } catch {
-    clearSession();
-    profile.value = null;
-    tickets.value = [];
-    orders.value = [];
-    orders.value = [];
-    selectedTicket.value = null;
-  }
-}
-
-watch(
-  () => selectedTicket.value?.id,
-  (id) => {
-    if (id) return;
-    ticketSocket?.disconnect();
-    ticketSocket = null;
-    socketTicketId = null;
-  },
-);
-
-async function signIn() {
-  busy.value = true;
-  errorMessage.value = '';
-  try {
-    const result = await customerApi.login(loginForm);
-    setSession(result.accessToken, result.refreshToken);
-    profile.value = result.customer;
-    await refreshWorkspace();
-  } catch (error) {
-    showError(error);
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function restoreSession() {
-  if (!getToken()) return;
-  try {
-    profile.value = await customerApi.profile();
-    await refreshWorkspace();
-  } catch {
-    clearSession();
-    profile.value = null;
-  }
-}
-
-async function submitTicket() {
-  busy.value = true;
-  errorMessage.value = '';
-  try {
-    const ticket = await customerApi.createTicket({
-      subject: createForm.subject,
-      description: createForm.description,
-      ...(createForm.orderId ? { orderId: createForm.orderId } : {}),
-    });
-    createForm.subject = '';
-    createForm.description = '';
-    createForm.orderId = '';
-    successMessage.value = '售后申请已提交';
-    await refreshWorkspace(ticket.id);
-  } catch (error) {
-    showError(error);
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function sendReply() {
-  if (!selectedTicket.value || !reply.value.trim()) return;
-  busy.value = true;
-  try {
-    await customerApi.sendMessage(selectedTicket.value.id, reply.value);
-    reply.value = '';
-    await refreshTickets(selectedTicket.value.id);
-  } catch (error) {
-    showError(error);
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function uploadAttachment(event: Event) {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  if (!file || !selectedTicket.value) return;
-  uploadFileName.value = file.name;
-  if (file.size > 5 * 1024 * 1024) {
-    showError(new Error('附件不能超过 5 MB'));
-    input.value = '';
-    return;
-  }
-  busy.value = true;
-  errorMessage.value = '';
-  try {
-    await customerApi.uploadAttachment(selectedTicket.value.id, file);
-    successMessage.value = '附件已添加到工单';
-    await refreshTickets(selectedTicket.value.id);
-  } catch (error) {
-    showError(error);
-  } finally {
-    busy.value = false;
-    input.value = '';
-    uploadFileName.value = '';
-  }
-}
-
-async function removeAttachment(attachmentId: string) {
-  if (!selectedTicket.value) return;
-  if (!window.confirm('确定删除这个附件吗？')) return;
-  busy.value = true;
-  errorMessage.value = '';
-  try {
-    await customerApi.deleteAttachment(
-      selectedTicket.value.id,
-      attachmentId,
-    );
-    successMessage.value = '附件已删除';
-    await refreshTickets(selectedTicket.value.id);
-  } catch (error) {
-    showError(error);
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function confirmClose() {
-  if (!selectedTicket.value) return;
-  busy.value = true;
-  try {
-    await customerApi.closeTicket(
-      selectedTicket.value.id,
-      selectedTicket.value.version,
-    );
-    successMessage.value = '工单已确认关闭';
-    await refreshTickets(selectedTicket.value.id);
-  } catch (error) {
-    showError(error);
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function signOut() {
-  ticketSocket?.disconnect();
-  ticketSocket = null;
-  socketTicketId = null;
-  for (const url of Object.values(attachmentUrls.value)) URL.revokeObjectURL(url);
-  attachmentUrls.value = {};
-  const refreshToken = getRefreshToken();
-  try {
-    if (refreshToken) await customerApi.logout(refreshToken);
-  } catch {
-    // The local session is cleared even if the API is unreachable.
-  } finally {
-    clearSession();
-    profile.value = null;
-    tickets.value = [];
-    orders.value = [];
-    orders.value = [];
-    selectedTicket.value = null;
-  }
-}
-
-function formatDate(value: string, withTime = false) {
-  const date = new Date(value);
-  return new Intl.DateTimeFormat(
-    'zh-CN',
-    withTime
-      ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
-      : { year: 'numeric', month: 'short', day: 'numeric' },
-  ).format(date);
-}
-
-onMounted(restoreSession);
-onBeforeUnmount(() => {
-  ticketSocket?.disconnect();
-  for (const url of Object.values(attachmentUrls.value)) URL.revokeObjectURL(url);
+const catalog = reactive({
+  category: '',
+  keyword: '',
+  items: [] as StorefrontProduct[],
+  page: 1,
+  total: 0,
+  totalPages: 0,
+  loading: false,
+  loaded: false,
 });
+const searchInput = ref('');
+
+const favorites = ref<string[]>([]);
+const favoriteProducts = ref<StorefrontProduct[]>([]);
+const favoritesLoading = ref(false);
+
+const selectedProduct = ref<StorefrontProductDetail | null>(null);
+const productLoading = ref(false);
+const announcementOpen = ref(false);
+const announcementIndex = ref(0);
+const toast = ref('');
+let toastTimer: number | undefined;
+
+const serviceDraft = reactive<SupportDraft>({
+  subject: '',
+  description: '',
+  orderId: '',
+  nonce: 0,
+});
+
+const brand = computed(() => {
+  return (
+    home.value?.settings ?? {
+      brandName: '山岚手作',
+      brandMark: '岚',
+      tagline: '手卷烟丝与配件的自有品牌精选',
+      heroBadge: '自有品牌精选',
+      heroTitle: '把喜欢的风味，留给慢下来的时刻。',
+      heroSubtitle: '',
+      serviceNotice: '当前为商品展示模式，不提供在线下单、支付或配送承诺。',
+      serviceHours: '每日 09:00 - 21:00',
+    }
+  );
+});
+
+const currentAnnouncement = computed(() => {
+  if (!home.value?.announcements.length) return null;
+  return home.value.announcements[announcementIndex.value] ?? null;
+});
+
+const heroPriceText = computed(() => {
+  const product = home.value?.heroProduct;
+  if (!product) return '';
+  return formatPrice(product);
+});
+
+function showToast(message: string) {
+  toast.value = message;
+  if (toastTimer) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toast.value = '';
+  }, 2600);
+}
+
+function formatPrice(product: Pick<
+  StorefrontProduct,
+  'referencePrice' | 'currency'
+>) {
+  if (
+    product.referencePrice === null ||
+    product.referencePrice === undefined ||
+    product.referencePrice === ''
+  ) {
+    return '咨询参考价';
+  }
+  const value = Number(product.referencePrice);
+  const formatted = Number.isFinite(value)
+    ? value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+    : String(product.referencePrice);
+  return `${product.currency} ${formatted}`;
+}
+
+function favoritesKey() {
+  return `${FAVORITES_PREFIX}${home.value?.tenant.id ?? tenantRef.value}`;
+}
+
+function loadFavorites() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(favoritesKey()) ?? '[]');
+    favorites.value = Array.isArray(raw)
+      ? raw.filter((item): item is string => typeof item === 'string')
+      : [];
+  } catch {
+    favorites.value = [];
+  }
+  favoriteProducts.value = [];
+}
+
+function saveFavorites() {
+  localStorage.setItem(favoritesKey(), JSON.stringify(favorites.value));
+}
+
+function isFavorite(slug: string) {
+  return favorites.value.includes(slug);
+}
+
+async function toggleFavorite(slug: string, name?: string) {
+  if (isFavorite(slug)) {
+    favorites.value = favorites.value.filter((item) => item !== slug);
+    favoriteProducts.value = favoriteProducts.value.filter(
+      (item) => item.slug !== slug,
+    );
+    showToast(name ? `已取消收藏「${name}」` : '已取消收藏');
+  } else {
+    favorites.value = [...favorites.value, slug];
+    showToast(name ? `已收藏「${name}」` : '已加入收藏');
+  }
+  saveFavorites();
+  if (activeTab.value === 'favorites' && isFavorite(slug)) {
+    await loadFavoriteProducts();
+  }
+}
+
+async function loadFavoriteProducts() {
+  if (!favorites.value.length) {
+    favoriteProducts.value = [];
+    return;
+  }
+  favoritesLoading.value = true;
+  try {
+    const results = await Promise.allSettled(
+      favorites.value.map((slug) => storefrontApi.product(tenantRef.value, slug)),
+    );
+    favoriteProducts.value = results.flatMap((result) =>
+      result.status === 'fulfilled' ? [result.value] : [],
+    );
+  } finally {
+    favoritesLoading.value = false;
+  }
+}
+
+async function loadHome() {
+  loading.value = true;
+  loadError.value = '';
+  try {
+    const result = await storefrontApi.home(tenantRef.value);
+    home.value = result;
+    tenantRef.value = result.tenant.slug;
+    tenantInput.value = result.tenant.slug;
+    localStorage.setItem(TENANT_KEY, result.tenant.slug);
+    catalog.loaded = false;
+    catalog.items = [];
+    loadFavorites();
+    if (URLSearchParams && window.location.search) {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('tenant') !== result.tenant.slug) {
+        url.searchParams.set('tenant', result.tenant.slug);
+        window.history.replaceState({}, '', url.toString());
+      }
+    }
+  } catch (error) {
+    home.value = null;
+    loadError.value =
+      error instanceof Error
+        ? error.message
+        : '品牌商城暂不可用，请稍后再试';
+  } finally {
+    loading.value = false;
+  }
+}
+
+function applyTenant() {
+  const next = tenantInput.value.trim() || DEFAULT_TENANT;
+  tenantRef.value = next;
+  localStorage.setItem(TENANT_KEY, next);
+  activeTab.value = 'home';
+  void loadHome();
+}
+
+async function loadProducts(reset: boolean) {
+  if (reset) {
+    catalog.page = 1;
+    catalog.items = [];
+  }
+  catalog.loading = true;
+  try {
+    const result = await storefrontApi.products(tenantRef.value, {
+      category: catalog.category || undefined,
+      keyword: catalog.keyword || undefined,
+      page: catalog.page,
+      pageSize: 12,
+    });
+    catalog.items = reset
+      ? result.items
+      : [...catalog.items, ...result.items];
+    catalog.total = result.pagination.total;
+    catalog.totalPages = result.pagination.totalPages;
+    catalog.loaded = true;
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '商品加载失败');
+  } finally {
+    catalog.loading = false;
+  }
+}
+
+function goCatalog() {
+  activeTab.value = 'catalog';
+  if (!catalog.loaded) void loadProducts(true);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function selectCategory(slug: string) {
+  catalog.category = slug;
+  catalog.keyword = '';
+  searchInput.value = '';
+  activeTab.value = 'catalog';
+  void loadProducts(true);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function submitSearch() {
+  catalog.keyword = searchInput.value.trim();
+  catalog.category = '';
+  activeTab.value = 'catalog';
+  void loadProducts(true);
+}
+
+function clearFilters() {
+  catalog.category = '';
+  catalog.keyword = '';
+  searchInput.value = '';
+  void loadProducts(true);
+}
+
+function loadMore() {
+  if (catalog.loading || catalog.page >= catalog.totalPages) return;
+  catalog.page += 1;
+  void loadProducts(false);
+}
+
+function goService() {
+  activeTab.value = 'service';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function openProduct(slug: string) {
+  productLoading.value = true;
+  try {
+    selectedProduct.value = await storefrontApi.product(
+      tenantRef.value,
+      slug,
+    );
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '商品详情加载失败');
+  } finally {
+    productLoading.value = false;
+  }
+}
+
+function closeProduct() {
+  selectedProduct.value = null;
+}
+
+function consultProduct(product: Pick<StorefrontProduct, 'name' | 'spec'>) {
+  selectedProduct.value = null;
+  serviceDraft.subject = `商品咨询：${product.name}`;
+  serviceDraft.description = `我想了解「${product.name}」${product.spec ? `（${product.spec}）` : ''}的规格与相关资料。`;
+  serviceDraft.orderId = '';
+  serviceDraft.nonce += 1;
+  activeTab.value = 'service';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function consultSelected() {
+  if (!selectedProduct.value) return;
+  consultProduct(selectedProduct.value);
+}
+
+function openAnnouncement(index = 0) {
+  announcementIndex.value = index;
+  announcementOpen.value = true;
+}
+
+watch(activeTab, (tab) => {
+  if (tab === 'catalog' && !catalog.loaded) void loadProducts(true);
+  if (tab === 'favorites') void loadFavoriteProducts();
+  if (tab === 'service') window.scrollTo({ top: 0 });
+});
+
+onMounted(loadHome);
 </script>
 
 <template>
-  <main class="page-shell">
-    <header class="topbar">
-      <a
-        class="brand"
-        href="#"
-        @click.prevent="selectedTicket = null"
+  <div class="app-shell">
+    <header class="mobile-header">
+      <button
+        type="button"
+        class="brand-lockup"
+        @click="activeTab = 'home'"
       >
-        <span class="brand-mark">A</span>
-        <span>AfterSale <b>Desk</b></span>
-      </a>
-      <div
-        v-if="profile"
-        class="account"
-      >
-        <span class="account-name">{{ profile.name }}</span>
+        <span class="brand-mark">{{ brand.brandMark }}</span>
+        <span class="brand-copy">
+          <strong>{{ brand.brandName }}</strong>
+          <small>{{ brand.tagline }}</small>
+        </span>
+      </button>
+      <div class="header-actions">
         <button
-          class="text-button"
-          @click="signOut"
+          type="button"
+          class="header-service"
+          @click="goService"
         >
-          退出
+          <span>◌</span> 客服
         </button>
       </div>
     </header>
 
-    <section
-      v-if="!isLoggedIn"
-      class="login-layout"
+    <div
+      v-if="loading"
+      class="boot-state"
     >
-      <div class="intro">
-        <p class="eyebrow">
-          CUSTOMER CARE
-        </p>
-        <h1>让每一次售后<br>都有清晰回音。</h1>
-        <p class="intro-copy">
-          提交申请、补充信息、跟踪处理进度。我们的服务团队会在这里持续跟进。
-        </p>
-        <div class="intro-note">
-          <span class="note-icon">↗</span>
-          <span>安全、专属的售后服务空间</span>
-        </div>
-      </div>
+      <span class="boot-mark">{{ brand.brandMark }}</span>
+      <strong>正在打开 {{ brand.brandName }}…</strong>
+      <small>仅展示商品资料与人工服务入口</small>
+    </div>
+
+    <section
+      v-else-if="!home"
+      class="tenant-gate"
+    >
+      <p class="eyebrow">
+        BRAND STOREFRONT
+      </p>
+      <h1>进入品牌展示页</h1>
+      <p>
+        请输入商户标识（slug 或商户 ID）。演示环境默认使用
+        <code>demo-store</code>。
+      </p>
       <form
-        class="card login-card"
-        @submit.prevent="signIn"
+        class="tenant-form"
+        @submit.prevent="applyTenant"
       >
-        <div class="card-heading">
-          <p class="eyebrow">
-            WELCOME BACK
-          </p>
-          <h2>登录售后服务</h2>
-          <p>使用商户提供的手机号和密码继续</p>
-        </div>
         <label>
-          商户 ID
+          商户标识
           <input
-            v-model.trim="loginForm.tenantId"
-            autocomplete="organization"
+            v-model.trim="tenantInput"
+            placeholder="demo-store"
             required
-            placeholder="输入商户提供的 ID"
-          >
-        </label>
-        <label>
-          手机号
-          <input
-            v-model.trim="loginForm.phone"
-            autocomplete="tel"
-            inputmode="tel"
-            required
-            placeholder="注册时使用的手机号"
-          >
-        </label>
-        <label>
-          密码
-          <input
-            v-model="loginForm.password"
-            type="password"
-            autocomplete="current-password"
-            required
-            placeholder="输入登录密码"
           >
         </label>
         <p
-          v-if="errorMessage"
+          v-if="loadError"
           class="notice error"
         >
-          {{ errorMessage }}
+          {{ loadError }}
         </p>
-        <button
-          class="button primary full"
-          :disabled="busy"
-        >
-          {{ busy ? '正在登录…' : '登录' }}
-          <span aria-hidden="true">→</span>
+        <button class="button primary full">
+          进入展示页
         </button>
       </form>
     </section>
 
-    <section
-      v-else
-      class="workspace"
-    >
-      <div class="welcome-row">
-        <div>
-          <p class="eyebrow">
-            YOUR SUPPORT SPACE
-          </p>
-          <h1>你好，{{ profile?.name }}</h1>
-          <p class="muted">
-            在这里查看申请进度，或告诉我们更多情况。
-          </p>
-        </div>
-        <div class="secure-chip">
-          <span />专属安全会话
-        </div>
-      </div>
-
-      <p
-        v-if="errorMessage"
-        class="notice error"
+    <template v-else>
+      <button
+        v-if="home.announcements.length"
+        type="button"
+        class="announcement-bar"
+        @click="openAnnouncement(0)"
       >
-        {{ errorMessage }}
-      </p>
-      <p
-        v-if="successMessage"
-        class="notice success"
-      >
-        {{ successMessage }}
-      </p>
+        <span class="notice-pill">公告</span>
+        <span class="announcement-title">{{ home.announcements[0].title }}</span>
+        <span class="announcement-arrow">›</span>
+      </button>
 
-      <div class="workspace-grid">
-        <div class="left-column">
-          <form
-            class="card create-card"
-            @submit.prevent="submitTicket"
-          >
-            <div class="section-title">
-              <div>
-                <p class="eyebrow">
-                  NEW REQUEST
-                </p>
-                <h2>提交售后申请</h2>
-              </div>
-              <span class="step-number">01</span>
-            </div>
-            <label>
-              申请主题
-              <input
-                v-model.trim="createForm.subject"
-                required
-                maxlength="120"
-                placeholder="例如：商品需要维修"
-              >
-            </label>
-            <label>
-              关联订单 <span class="optional">选填</span>
-              <select v-model="createForm.orderId">
-                <option value="">
-                  不关联订单
-                </option>
-                <option
-                  v-for="order in orders"
-                  :key="order.id"
-                  :value="order.id"
+      <main class="tab-content">
+        <template v-if="activeTab === 'home'">
+          <section class="hero-card">
+            <div class="hero-copy">
+              <span class="hero-badge">{{ home.settings.heroBadge || '自有品牌精选' }}</span>
+              <h1>{{ home.settings.heroTitle || home.settings.brandName }}</h1>
+              <p>{{ home.settings.heroSubtitle }}</p>
+              <div class="hero-actions">
+                <button
+                  v-if="home.heroProduct"
+                  type="button"
+                  class="button primary"
+                  @click="openProduct(home.heroProduct.slug)"
                 >
-                  {{ order.orderNo }} · {{ orderStatusLabels[order.status] }} · {{ order.currency }} {{ order.amount }}
-                </option>
-              </select>
-            </label>
-            <label>
-              问题描述
-              <textarea
-                v-model.trim="createForm.description"
-                required
-                maxlength="5000"
-                rows="4"
-                placeholder="请描述遇到的问题，以及您希望我们如何协助…"
-              />
-            </label>
+                  查看主推商品
+                </button>
+                <button
+                  type="button"
+                  class="button secondary"
+                  @click="goCatalog"
+                >
+                  浏览全部商品
+                </button>
+              </div>
+            </div>
             <button
-              class="button primary"
-              :disabled="busy"
+              v-if="home.heroProduct"
+              type="button"
+              class="hero-product"
+              :aria-label="`查看 ${home.heroProduct.name}`"
+              @click="openProduct(home.heroProduct.slug)"
             >
-              提交申请 <span aria-hidden="true">→</span>
+              <ProductVisual
+                :product="home.heroProduct"
+                variant="hero"
+              />
+              <span class="hero-product-caption">
+                <small>{{ home.heroProduct.name }}</small>
+                <strong>{{ heroPriceText }}</strong>
+              </span>
             </button>
-          </form>
+          </section>
 
-          <section class="card orders-card">
-            <div class="section-title">
+          <section class="compliance-card">
+            <span class="compliance-dot" />
+            <div>
+              <strong>商品展示模式</strong>
+              <p>{{ home.settings.serviceNotice }}</p>
+              <p>{{ home.onlineSales.message }}</p>
+            </div>
+          </section>
+
+          <section class="trust-grid">
+            <div class="trust-item">
+              <span>01</span>
+              <strong>自有品牌</strong>
+              <small>资料统一整理</small>
+            </div>
+            <div class="trust-item">
+              <span>02</span>
+              <strong>规格清晰</strong>
+              <small>参考价明确标注</small>
+            </div>
+            <div class="trust-item">
+              <span>03</span>
+              <strong>人工客服</strong>
+              <small>咨询按序回应</small>
+            </div>
+            <div class="trust-item">
+              <span>04</span>
+              <strong>售后可追踪</strong>
+              <small>本人工单可查</small>
+            </div>
+          </section>
+
+          <section class="home-section">
+            <div class="section-heading-row">
               <div>
                 <p class="eyebrow">
-                  MY ORDERS
+                  CATEGORIES
                 </p>
-                <h2>我的订单 <span class="count">{{ orders.length }}</span></h2>
+                <h2>分类导览</h2>
               </div>
               <button
                 type="button"
-                class="text-button"
-                @click="refreshOrders()"
+                class="text-link"
+                @click="goCatalog"
               >
-                刷新
+                全部 {{ home.productCount }} 件
               </button>
             </div>
             <div
-              v-if="orders.length"
-              class="order-list"
+              v-if="home.categories.length"
+              class="category-grid"
             >
-              <div
-                v-for="order in orders"
-                :key="order.id"
-                class="order-row"
+              <button
+                v-for="category in home.categories"
+                :key="category.id"
+                type="button"
+                class="category-tile"
+                @click="selectCategory(category.slug)"
               >
-                <div class="order-row-heading">
-                  <strong>{{ order.orderNo }}</strong>
-                  <span class="status">{{ orderStatusLabels[order.status] }}</span>
-                </div>
-                <small>
-                  {{ formatDate(order.placedAt) }} · {{ order.currency }} {{ order.amount }}
-                  <template v-if="order.logisticsSummary"> · {{ order.logisticsSummary }}</template>
-                </small>
-                <div class="order-items">
-                  <span
-                    v-for="item in order.items"
-                    :key="item.id"
-                  >
-                    {{ item.title }} × {{ item.quantity }}
-                  </span>
-                </div>
-              </div>
+                <span class="category-icon">{{ category.icon || category.name.slice(0, 1) }}</span>
+                <strong>{{ category.name }}</strong>
+                <small>{{ category.productCount }} 件商品</small>
+              </button>
             </div>
             <p
               v-else
               class="muted"
             >
-              暂时没有可关联的订单。
+              暂无上架分类。
             </p>
           </section>
 
-          <section class="card ticket-list-card">
-            <div class="section-title">
+          <section
+            v-if="home.featuredProducts.length"
+            class="home-section"
+          >
+            <div class="section-heading-row">
               <div>
                 <p class="eyebrow">
-                  YOUR REQUESTS
+                  FEATURED
                 </p>
-                <h2>售后记录 <span class="count">{{ tickets.length }}</span></h2>
+                <h2>精选推荐</h2>
               </div>
               <button
-                class="text-button"
-                @click="refreshTickets()"
+                type="button"
+                class="text-link"
+                @click="goCatalog"
               >
-                刷新
+                查看全部
               </button>
             </div>
-            <div
-              v-if="tickets.length"
-              class="ticket-list"
-            >
-              <button
-                v-for="ticket in tickets"
-                :key="ticket.id"
-                class="ticket-row"
-                :class="{ selected: selectedTicket?.id === ticket.id }"
-                @click="openTicket(ticket.id)"
+            <div class="featured-scroller">
+              <div
+                v-for="product in home.featuredProducts"
+                :key="product.slug"
+                class="featured-item"
               >
-                <span class="ticket-icon">↗</span>
-                <span class="ticket-main">
-                  <strong>{{ ticket.subject }}</strong>
-                  <small>{{ ticket.ticketNo }} · {{ formatDate(ticket.createdAt) }}</small>
-                </span>
-                <span
-                  class="status"
-                  :class="`status-${ticket.status.toLowerCase()}`"
-                >
-                  {{ ticketStatusLabels[ticket.status] }}
-                </span>
-              </button>
+                <ProductCard
+                  :product="product"
+                  :favorite="isFavorite(product.slug)"
+                  @view="openProduct(product.slug)"
+                  @favorite="toggleFavorite(product.slug, product.name)"
+                  @consult="consultProduct(product)"
+                />
+              </div>
+            </div>
+          </section>
+
+          <section class="home-section">
+            <div class="section-heading-row">
+              <div>
+                <p class="eyebrow">
+                  PRODUCT NOTES
+                </p>
+                <h2>商品一览</h2>
+              </div>
+              <span class="section-count">{{ home.hotProducts.length }} / {{ home.productCount }}</span>
+            </div>
+            <div
+              v-if="home.hotProducts.length"
+              class="product-grid"
+            >
+              <ProductCard
+                v-for="product in home.hotProducts"
+                :key="product.slug"
+                :product="product"
+                :favorite="isFavorite(product.slug)"
+                @view="openProduct(product.slug)"
+                @favorite="toggleFavorite(product.slug, product.name)"
+                @consult="consultProduct(product)"
+              />
             </div>
             <div
               v-else
               class="empty-state"
             >
-              <span class="empty-icon">✳</span>
-              <strong>还没有售后记录</strong>
-              <span>提交申请后，处理进度会显示在这里。</span>
+              <strong>暂无展示商品</strong>
+              <span>商户上架商品后会显示在这里。</span>
             </div>
           </section>
-        </div>
 
-        <section class="card detail-card">
-          <template v-if="selectedTicket">
-            <div class="section-title detail-heading">
-              <div>
-                <p class="eyebrow">
-                  TICKET {{ selectedTicket.ticketNo }}
-                </p>
-                <h2>{{ selectedTicket.subject }}</h2>
-              </div>
-              <span
-                class="status"
-                :class="`status-${selectedTicket.status.toLowerCase()}`"
+          <section class="service-hours-card">
+            <div>
+              <p class="eyebrow">
+                SERVICE HOURS
+              </p>
+              <h2>人工服务时间</h2>
+              <p>{{ home.settings.serviceHours }}</p>
+              <small>可提交商品咨询、售后申请并查看处理进度。</small>
+            </div>
+            <button
+              type="button"
+              class="button secondary"
+              @click="goService"
+            >
+              联系客服
+            </button>
+          </section>
+        </template>
+
+        <template v-else-if="activeTab === 'catalog'">
+          <section class="catalog-view">
+            <div class="view-heading">
+              <p class="eyebrow">
+                CATALOG
+              </p>
+              <h2>全部商品</h2>
+              <p>共 {{ catalog.total }} 件展示商品，价格均为参考展示价。</p>
+            </div>
+            <form
+              class="search-row"
+              @submit.prevent="submitSearch"
+            >
+              <input
+                v-model.trim="searchInput"
+                maxlength="100"
+                placeholder="搜索名称、品牌或规格"
               >
-                {{ ticketStatusLabels[selectedTicket.status] }}
-              </span>
+              <button class="button primary">
+                搜索
+              </button>
+            </form>
+            <div class="chip-row">
+              <button
+                type="button"
+                class="chip"
+                :class="{ active: !catalog.category }"
+                @click="selectCategory('')"
+              >
+                全部
+              </button>
+              <button
+                v-for="category in home.categories"
+                :key="category.id"
+                type="button"
+                class="chip"
+                :class="{ active: catalog.category === category.slug }"
+                @click="selectCategory(category.slug)"
+              >
+                {{ category.name }}
+              </button>
+            </div>
+            <p
+              v-if="catalog.keyword"
+              class="filter-note"
+            >
+              搜索“{{ catalog.keyword }}” · {{ catalog.total }} 个结果
+              <button
+                type="button"
+                class="text-link"
+                @click="clearFilters"
+              >
+                清除
+              </button>
+            </p>
+            <div
+              v-if="catalog.loading && !catalog.items.length"
+              class="list-loading"
+            >
+              正在加载商品…
             </div>
             <div
-              v-if="selectedTicket.order"
-              class="ticket-order-card"
+              v-else-if="catalog.items.length"
+              class="product-grid"
             >
-              <div class="ticket-order-heading">
-                <strong>订单 {{ selectedTicket.order.orderNo }}</strong>
-                <span class="status">{{ orderStatusLabels[selectedTicket.order.status] }}</span>
-              </div>
-              <p>
-                {{ selectedTicket.order.currency }} {{ selectedTicket.order.amount }}
-                · 下单于 {{ formatDate(selectedTicket.order.placedAt) }}
-                <template v-if="selectedTicket.order.logisticsSummary">
-                  · {{ selectedTicket.order.logisticsSummary }}
-                </template>
-              </p>
-              <p
-                v-for="item in selectedTicket.order.items"
-                :key="item.id"
-                class="ticket-order-item"
-              >
-                {{ item.title }} × {{ item.quantity }}
-              </p>
+              <ProductCard
+                v-for="product in catalog.items"
+                :key="product.slug"
+                :product="product"
+                :favorite="isFavorite(product.slug)"
+                @view="openProduct(product.slug)"
+                @favorite="toggleFavorite(product.slug, product.name)"
+                @consult="consultProduct(product)"
+              />
             </div>
             <div
-              v-if="selectedTicket.afterSales?.length"
-              class="after-sale-progress"
+              v-else
+              class="empty-state"
             >
-              <h3>售后公开进度</h3>
-              <div
-                v-for="afterSale in selectedTicket.afterSales"
-                :key="afterSale.id"
-                class="after-sale-block"
+              <strong>没有找到匹配商品</strong>
+              <span>换个关键词，或查看其他分类。</span>
+              <button
+                type="button"
+                class="button secondary"
+                @click="clearFilters"
               >
-                <div class="after-sale-heading">
-                  <strong>{{ afterSaleTypeLabels[afterSale.type] ?? afterSale.type }}</strong>
-                  <span class="status">{{ afterSaleStatusLabels[afterSale.status] ?? afterSale.status }}</span>
-                </div>
-                <p class="muted">
-                  {{ afterSale.reason }}
-                </p>
-                <div
-                  v-for="event in afterSale.events"
-                  :key="event.id"
-                  class="after-sale-event"
-                >
-                  <small>{{ formatDate(event.createdAt, true) }}</small>
-                  <span>
-                    <template v-if="event.fromStatus || event.toStatus">
-                      {{ event.fromStatus ? (afterSaleStatusLabels[event.fromStatus] ?? event.fromStatus) : '—' }}
-                      →
-                      {{ event.toStatus ? (afterSaleStatusLabels[event.toStatus] ?? event.toStatus) : '—' }}
-                    </template>
-                    {{ event.note ? ` · ${event.note}` : '' }}
-                  </span>
-                </div>
-                <p
-                  v-if="!afterSale.events.length"
-                  class="muted"
-                >
-                  暂无公开处理进展
-                </p>
-              </div>
+                清除筛选
+              </button>
             </div>
-            <div class="timeline">
-              <article
-                v-for="message in selectedTicket.messages"
-                :key="message.id"
-                class="message"
-                :class="{ mine: message.senderType === 'CUSTOMER' }"
+            <div
+              v-if="catalog.items.length && catalog.page < catalog.totalPages"
+              class="load-more-row"
+            >
+              <button
+                type="button"
+                class="button secondary"
+                :disabled="catalog.loading"
+                @click="loadMore"
               >
-                <div class="message-meta">
-                  <strong>{{ message.senderType === 'CUSTOMER' ? '我' : '售后团队' }}</strong>
-                  <time>{{ formatDate(message.createdAt, true) }}</time>
-                </div>
-                <p>{{ message.content }}</p>
-              </article>
-              <p
-                v-if="!selectedTicket.messages.length"
-                class="muted"
-              >
-                暂无沟通记录。
+                {{ catalog.loading ? '加载中…' : '加载更多' }}
+              </button>
+            </div>
+            <p
+              v-else-if="catalog.items.length"
+              class="list-end"
+            >
+              已展示全部 {{ catalog.total }} 件商品
+            </p>
+          </section>
+        </template>
+
+        <template v-else-if="activeTab === 'favorites'">
+          <section class="favorites-view">
+            <div class="view-heading">
+              <p class="eyebrow">
+                FAVORITES
               </p>
-              <div
-                v-if="selectedTicket.attachments?.length"
-                class="attachments"
-              >
-                <div
-                  v-for="attachment in selectedTicket.attachments"
-                  :key="attachment.id"
-                  class="attachment-card"
-                >
-                  <button
-                    type="button"
-                    class="attachment-preview"
-                    @click="openAttachmentPreview(attachment)"
-                  >
-                    <img
-                      v-if="
-                        attachment.mimeType.startsWith('image/') &&
-                          attachmentUrls[attachment.id]
-                      "
-                      :src="attachmentUrls[attachment.id]"
-                      :alt="attachment.originalName"
-                    >
-                    <span
-                      v-else
-                      class="attachment-file-icon"
-                    >
-                      {{ attachment.mimeType === 'application/pdf' ? 'PDF' : '▧' }}
-                    </span>
-                    <span class="attachment-name">{{ attachment.originalName }}</span>
-                  </button>
-                  <div class="attachment-actions">
-                    <button
-                      type="button"
-                      class="attachment-action"
-                      :disabled="busy"
-                      @click="openAttachmentPreview(attachment)"
-                    >
-                      查看
-                    </button>
-                    <button
-                      type="button"
-                      class="attachment-action"
-                      :disabled="busy"
-                      @click="downloadAttachment(attachment)"
-                    >
-                      下载
-                    </button>
-                    <button
-                      v-if="
-                        attachment.uploaderType === 'CUSTOMER' &&
-                          selectedTicket.status !== 'CLOSED'
-                      "
-                      type="button"
-                      class="attachment-delete"
-                      :disabled="busy"
-                      @click="removeAttachment(attachment.id)"
-                    >
-                      删除
-                    </button>
-                  </div>
-                </div>
-              </div>
+              <h2>我的收藏 <span class="count">{{ favorites.length }}</span></h2>
+              <p>收藏仅保存在当前设备，用于快速回看展示商品。</p>
             </div>
-            <div class="detail-actions">
-              <form
-                v-if="selectedTicket.status !== 'CLOSED'"
-                class="reply-form"
-                @submit.prevent="sendReply"
-              >
-                <textarea
-                  v-model.trim="reply"
-                  rows="3"
-                  maxlength="5000"
-                  required
-                  placeholder="补充信息或回复售后团队…"
-                />
-                <div class="upload-field">
-                  <span class="upload-caption">添加附件（图片 / PDF）</span>
-                  <label class="upload-control">
-                    <span class="upload-button">选择文件</span>
-                    <span class="upload-filename">
-                      {{ uploadFileName || '未选择文件（支持 JPG / PNG / WebP / PDF，最大 5 MB）' }}
-                    </span>
-                    <input
-                      class="upload-input"
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp,application/pdf"
-                      :disabled="busy"
-                      @change="uploadAttachment"
-                    >
-                  </label>
-                </div>
-                <div class="reply-actions-row">
-                  <button
-                    type="submit"
-                    class="button primary"
-                    :disabled="busy"
-                  >
-                    发送回复
-                  </button>
-                  <button
-                    v-if="selectedTicket.status === 'RESOLVED'"
-                    type="button"
-                    class="button secondary"
-                    :disabled="busy"
-                    @click="confirmClose"
-                  >
-                    问题已解决，确认关闭
-                  </button>
-                </div>
-              </form>
-              <p
-                v-if="selectedTicket.status === 'CLOSED'"
-                class="closed-note"
-              >
-                此工单已关闭。如需进一步帮助，请提交新的售后申请。
-              </p>
+            <div
+              v-if="favoritesLoading"
+              class="list-loading"
+            >
+              正在加载收藏…
             </div>
-          </template>
-          <div
-            v-else
-            class="detail-empty"
-          >
-            <span class="detail-art">✳</span>
-            <h2>每一步都有记录</h2>
-            <p>选择一条售后记录，查看处理进度并与团队沟通。</p>
-          </div>
-        </section>
+            <div
+              v-else-if="favoriteProducts.length"
+              class="product-grid"
+            >
+              <ProductCard
+                v-for="product in favoriteProducts"
+                :key="product.slug"
+                :product="product"
+                :favorite="true"
+                @view="openProduct(product.slug)"
+                @favorite="toggleFavorite(product.slug, product.name)"
+                @consult="consultProduct(product)"
+              />
+            </div>
+            <div
+              v-else
+              class="empty-state favorites-empty"
+            >
+              <span class="empty-icon">♡</span>
+              <strong>还没有收藏商品</strong>
+              <span>在商品卡片或详情页点按爱心即可收藏。</span>
+              <button
+                type="button"
+                class="button primary"
+                @click="goCatalog"
+              >
+                去逛逛
+              </button>
+            </div>
+          </section>
+        </template>
+
+        <template v-else>
+          <section class="service-view">
+            <SupportWorkspace
+              :tenant-id="home.tenant.id"
+              :draft="serviceDraft"
+            />
+          </section>
+        </template>
+      </main>
+
+      <footer class="app-footer">
+        <span>{{ home.settings.brandName }}</span>
+        <span>商品资料展示 · 人工服务与售后支持</span>
+      </footer>
+
+      <div
+        v-if="productLoading"
+        class="loading-overlay"
+      >
+        正在加载商品详情…
       </div>
-    </section>
+
+      <nav
+        class="bottom-nav"
+        aria-label="主导航"
+      >
+        <button
+          type="button"
+          :class="{ active: activeTab === 'home' }"
+          @click="activeTab = 'home'"
+        >
+          <span class="nav-glyph">⌂</span>
+          <small>首页</small>
+        </button>
+        <button
+          type="button"
+          :class="{ active: activeTab === 'catalog' }"
+          @click="goCatalog"
+        >
+          <span class="nav-glyph">▦</span>
+          <small>分类</small>
+        </button>
+        <button
+          type="button"
+          :class="{ active: activeTab === 'favorites' }"
+          @click="activeTab = 'favorites'"
+        >
+          <span class="nav-glyph">♡</span>
+          <small>收藏</small>
+          <span
+            v-if="favorites.length"
+            class="nav-badge"
+          >{{ favorites.length }}</span>
+        </button>
+        <button
+          type="button"
+          :class="{ active: activeTab === 'service' }"
+          @click="goService"
+        >
+          <span class="nav-glyph">◌</span>
+          <small>服务</small>
+        </button>
+      </nav>
+    </template>
 
     <div
-      v-if="previewAttachment"
-      class="preview-backdrop"
-      @click.self="closePreview"
+      v-if="announcementOpen && home"
+      class="modal-backdrop"
+      @click.self="announcementOpen = false"
     >
-      <div class="preview-dialog">
-        <header class="preview-header">
-          <strong>{{ previewAttachment.attachment.originalName }}</strong>
-          <div class="preview-actions">
+      <div class="announcement-modal">
+        <header class="announcement-modal-header">
+          <strong>商城公告</strong>
+          <button
+            type="button"
+            class="icon-button"
+            aria-label="关闭公告"
+            @click="announcementOpen = false"
+          >
+            ✕
+          </button>
+        </header>
+        <div
+          v-if="currentAnnouncement"
+          class="announcement-body"
+        >
+          <div class="announcement-tabs">
             <button
+              v-for="(item, index) in home.announcements"
+              :key="item.id"
               type="button"
-              class="attachment-action"
-              @click="downloadAttachment(previewAttachment.attachment)"
+              :class="{ active: index === announcementIndex }"
+              @click="announcementIndex = index"
             >
-              下载
-            </button>
-            <button
-              type="button"
-              class="attachment-action"
-              @click="closePreview"
-            >
-              关闭
+              {{ index + 1 }}
             </button>
           </div>
-        </header>
-        <div class="preview-body">
-          <img
-            v-if="previewAttachment.attachment.mimeType.startsWith('image/')"
-            :src="previewAttachment.url"
-            :alt="previewAttachment.attachment.originalName"
-          >
-          <iframe
-            v-else-if="previewAttachment.attachment.mimeType === 'application/pdf'"
-            :src="previewAttachment.url"
-            :title="previewAttachment.attachment.originalName"
-          />
-          <p v-else>
-            此文件类型暂不支持在线预览，请下载后查看。
-          </p>
+          <h3>{{ currentAnnouncement.title }}</h3>
+          <p>{{ currentAnnouncement.content }}</p>
+          <div class="announcement-nav">
+            <button
+              type="button"
+              class="button secondary"
+              :disabled="announcementIndex <= 0"
+              @click="announcementIndex -= 1"
+            >
+              上一条
+            </button>
+            <span>{{ announcementIndex + 1 }} / {{ home.announcements.length }}</span>
+            <button
+              type="button"
+              class="button secondary"
+              :disabled="announcementIndex >= home.announcements.length - 1"
+              @click="announcementIndex += 1"
+            >
+              下一条
+            </button>
+          </div>
         </div>
       </div>
     </div>
 
-    <footer>
-      <span>AFTERSALE DESK</span>
-      <span>每一次服务，都值得认真对待。</span>
-    </footer>
-  </main>
+    <ProductDetailSheet
+      v-if="selectedProduct"
+      :product="selectedProduct"
+      :favorite="isFavorite(selectedProduct.slug)"
+      :favorites="favorites"
+      :service-notice="home?.settings.serviceNotice ?? ''"
+      :online-sales-message="home?.onlineSales.message ?? ''"
+      @close="closeProduct"
+      @favorite="toggleFavorite(selectedProduct.slug, selectedProduct.name)"
+      @consult="consultSelected"
+      @view="openProduct($event.slug)"
+      @favorite-related="toggleFavorite($event)"
+      @consult-related="consultProduct($event)"
+    />
+
+    <div
+      v-if="toast"
+      class="toast"
+      role="status"
+    >
+      {{ toast }}
+    </div>
+  </div>
 </template>

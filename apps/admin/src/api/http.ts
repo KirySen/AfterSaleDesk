@@ -460,3 +460,79 @@ export interface ErpSyncRun {
   startedAt: string;
   finishedAt: string | null;
 }
+
+export type ProductAvailability =
+  | 'IN_STOCK'
+  | 'SOLD_OUT'
+  | 'PREORDER'
+  | 'INQUIRY';
+
+export interface StorefrontOnlineSalesState {
+  enabled: boolean;
+  reason: string;
+}
+
+export interface StorefrontSettings {
+  brandName: string;
+  brandMark: string;
+  tagline: string;
+  heroBadge: string;
+  heroTitle: string;
+  heroSubtitle: string;
+  serviceNotice: string;
+  serviceHours: string;
+  onlineSalesEnabled: boolean;
+  onlineSalesApprovalRef: string | null;
+  onlineSalesMarket: string | null;
+  onlineSales: StorefrontOnlineSalesState;
+  updatedAt: string;
+}
+
+export interface StorefrontCategory {
+  id: string;
+  tenantId: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  icon: string | null;
+  sortOrder: number;
+  isActive: boolean;
+  productCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StorefrontProductRecord {
+  id: string;
+  tenantId: string;
+  categoryId: string;
+  name: string;
+  slug: string;
+  subtitle: string | null;
+  description: string;
+  brand: string | null;
+  origin: string | null;
+  spec: string | null;
+  referencePrice: string | number | null;
+  currency: string;
+  availability: ProductAvailability;
+  imageUrl: string | null;
+  gallery: string[];
+  tags: string[];
+  isFeatured: boolean;
+  isActive: boolean;
+  sortOrder: number;
+  category: { id: string; name: string; slug: string; icon: string | null };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StorefrontAnnouncement {
+  id: string;
+  title: string;
+  content: string;
+  sortOrder: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}

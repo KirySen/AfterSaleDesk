@@ -23,6 +23,8 @@
 - [x] PostgreSQL Row Level Security（非 owner 受限角色 + 每请求租户事务）
 - [x] AI 售后助手后端：知识库 FAQ 检索与引用、回复草稿、工单摘要、优先级建议（规则兜底）
 - [x] 第一版：ERP 只读订单同步（Mock / 通用 HTTP 适配器）、订单中心、售后处理流程、客户 360 与内部备注、人工回访任务、扩展运营报表
+- [x] 自有品牌移动端商品展示 H5：公告轮播、主推/精选/热销商品、分类导览、搜索、商品详情、本地收藏、人工服务与售后入口
+- [x] 品牌商城内容管理：租户隔离的商品、分类、公告与店铺设置；线上交易受书面合规结论与平台开关双重约束，默认关闭
 - [ ] AI 效果评测脚本、H5 FAQ 交互界面（需配置模型提供方并补充真实评测；管理端工单详情已接入草稿/摘要/优先级建议）
 
 详细架构、ER 图和一致性设计见 [`docs/architecture.md`](docs/architecture.md)。
@@ -147,6 +149,30 @@ ERP 适配器：
 本地验收流程：管理员登录 → ERP 连接创建 `MOCK` 连接（客户手机号填演示消费者 `+15555550100`）→ 立即同步 → 订单中心查看订单
 → 消费者 H5 登录后看到本人订单 → 选择订单提交售后申请 → 管理员工单详情创建并推进售后、添加内部/公开事件
 → 客户详情添加内部备注并创建回访任务 → 客服完成任务、查看看板和同步记录。
+
+## 品牌商品展示 H5 与内容管理
+
+移动端 H5 已扩展为自有品牌商品展示 + 会员订单/售后中心，参考信息架构但不复制任何第三方商标、图片、文案或代码：
+
+- 首页：公告栏与弹窗轮播、主推商品、展示与合规提示、服务亮点、分类导览、精选/热销商品卡片、营业/服务时间与客服入口。
+- 商品：分类筛选、关键词搜索、商品详情与同分类推荐、本地收藏（仅保存在当前设备）。
+- 服务：沿用消费者登录、本人订单、提交售后/咨询、工单消息、附件上传预览与公开售后进度；从商品详情或列表发起咨询会预填售后主题。
+- 管理端新增「品牌商城」：商品管理（上下架、精选、参考展示价、规格、标签）、分类管理、公告管理、品牌首屏与合规设置，所有写操作记录审计日志。
+
+合规前置条件与数据边界：
+
+- 默认且当前版本仅展示商品，不提供购物车、下单、支付或配送承诺；交易 API 未开放。
+- 商户开启线上交易必须填写目标市场与书面合规结论编号/存档引用；即使满足，还需平台运行时开关 `STOREFRONT_ONLINE_SALES_ENABLED=true` 才会在状态上标记为已记录合规结论，且 `checkoutAvailable` 仍为 `false`。
+- 公开接口仅返回已上架且所属分类启用的商品、启用的分类与公告；不返回合规引用、内部 ID 之外的敏感字段或跨租户数据。
+- 新增 `StorefrontSetting`、`ProductCategory`、`Product`、`StorefrontAnnouncement` 均带 `tenantId` 并启用 PostgreSQL RLS。
+
+主要接口：
+
+- 公开：`GET /api/v1/storefront/:tenantRef/home`、`GET /api/v1/storefront/:tenantRef/categories`、`GET /api/v1/storefront/:tenantRef/products`、`GET /api/v1/storefront/:tenantRef/products/:slugOrId`（`tenantRef` 支持租户 slug 或 ID）。
+- 管理员：`GET/PATCH /api/v1/storefront-admin/settings`，`GET/POST/PATCH/DELETE /api/v1/storefront-admin/categories|products|announcements`。
+- 消费者已有的登录、本人订单、工单/附件接口保持不变，H5 服务页直接复用。
+
+本地 H5 默认使用 `demo-store` 演示租户，可通过 `?tenant=<slug>` 或页面租户入口切换；种子数据会幂等创建「山岚手作」品牌、3 个分类、8 个展示商品与 3 条公告。
 
 ## AI 售后助手（可选）
 

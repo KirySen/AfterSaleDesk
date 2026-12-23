@@ -1,0 +1,1349 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import {
+  api,
+  type Page,
+  type ProductAvailability,
+  type StorefrontAnnouncement,
+  type StorefrontCategory,
+  type StorefrontProductRecord,
+  type StorefrontSettings,
+} from '../api/http';
+
+const activeTab = ref<'settings' | 'products' | 'categories' | 'announcements'>(
+  'products',
+);
+
+const settingsLoading = ref(false);
+const settingsSaving = ref(false);
+const settings = reactive<StorefrontSettings>({
+  brandName: '',
+  brandMark: '',
+  tagline: '',
+  heroBadge: '',
+  heroTitle: '',
+  heroSubtitle: '',
+  serviceNotice: '',
+  serviceHours: '',
+  onlineSalesEnabled: false,
+  onlineSalesApprovalRef: null,
+  onlineSalesMarket: null,
+  onlineSales: { enabled: false, reason: '' },
+  updatedAt: '',
+});
+const settingsForm = reactive({
+  brandName: '',
+  brandMark: '',
+  tagline: '',
+  heroBadge: '',
+  heroTitle: '',
+  heroSubtitle: '',
+  serviceNotice: '',
+  serviceHours: '',
+  onlineSalesEnabled: false,
+  onlineSalesApprovalRef: '',
+  onlineSalesMarket: '',
+});
+
+const categories = ref<StorefrontCategory[]>([]);
+const categoriesLoading = ref(false);
+const categoryDialog = ref(false);
+const categorySaving = ref(false);
+const editingCategoryId = ref<string | null>(null);
+const categoryForm = reactive({
+  name: '',
+  slug: '',
+  description: '',
+  icon: '',
+  sortOrder: 0,
+  isActive: true,
+});
+
+const productRows = ref<StorefrontProductRecord[]>([]);
+const productsLoading = ref(false);
+const productPagination = reactive({ page: 1, pageSize: 20, total: 0 });
+const productFilters = reactive({ keyword: '', categoryId: '', status: '' });
+const productDialog = ref(false);
+const productSaving = ref(false);
+const editingProductId = ref<string | null>(null);
+const productForm = reactive({
+  name: '',
+  slug: '',
+  categoryId: '',
+  subtitle: '',
+  description: '',
+  brand: '',
+  origin: '',
+  spec: '',
+  referencePrice: '' as string | number,
+  currency: 'CNY',
+  availability: 'IN_STOCK' as ProductAvailability,
+  imageUrl: '',
+  gallery: '',
+  tags: '',
+  isFeatured: false,
+  isActive: true,
+  sortOrder: 0,
+});
+
+const announcements = ref<StorefrontAnnouncement[]>([]);
+const announcementsLoading = ref(false);
+const announcementDialog = ref(false);
+const announcementSaving = ref(false);
+const editingAnnouncementId = ref<string | null>(null);
+const announcementForm = reactive({
+  title: '',
+  content: '',
+  sortOrder: 0,
+  isActive: true,
+});
+
+const availabilityLabels: Record<ProductAvailability, string> = {
+  IN_STOCK: '现货展示',
+  SOLD_OUT: '暂时售罄',
+  PREORDER: '预售说明',
+  INQUIRY: '咨询可选',
+};
+
+const availabilityOptions = Object.entries(availabilityLabels).map(
+  ([value, label]) => ({ value, label }),
+);
+const activeCategoryOptions = computed(() =>
+  categories.value.map((item) => ({
+    value: item.id,
+    label: item.isActive ? item.name : `${item.name}（已停用）`,
+  })),
+);
+
+function formatPrice(value: string | number | null) {
+  if (value === null || value === undefined || value === '') return '—';
+  const numeric = Number(value);
+  return Number.isFinite(numeric)
+    ? numeric.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+    : String(value);
+}
+
+async function loadSettings() {
+  settingsLoading.value = true;
+  try {
+    const result = await api.get<StorefrontSettings>('/storefront-admin/settings');
+    Object.assign(settings, result);
+    settingsForm.brandName = result.brandName;
+    settingsForm.brandMark = result.brandMark;
+    settingsForm.tagline = result.tagline;
+    settingsForm.heroBadge = result.heroBadge;
+    settingsForm.heroTitle = result.heroTitle;
+    settingsForm.heroSubtitle = result.heroSubtitle;
+    settingsForm.serviceNotice = result.serviceNotice;
+    settingsForm.serviceHours = result.serviceHours;
+    settingsForm.onlineSalesEnabled = result.onlineSalesEnabled;
+    settingsForm.onlineSalesApprovalRef = result.onlineSalesApprovalRef ?? '';
+    settingsForm.onlineSalesMarket = result.onlineSalesMarket ?? '';
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '品牌设置加载失败');
+  } finally {
+    settingsLoading.value = false;
+  }
+}
+
+async function saveSettings() {
+  if (!settingsForm.brandName.trim()) {
+    ElMessage.warning('请填写品牌名称');
+    return;
+  }
+  if (
+    settingsForm.onlineSalesEnabled &&
+    (!settingsForm.onlineSalesApprovalRef.trim() ||
+      !settingsForm.onlineSalesMarket.trim())
+  ) {
+    ElMessage.warning('开启线上交易前，请填写目标市场与书面合规结论编号');
+    return;
+  }
+  settingsSaving.value = true;
+  try {
+    await api.patch('/storefront-admin/settings', {
+      brandName: settingsForm.brandName.trim(),
+      brandMark: settingsForm.brandMark.trim(),
+      tagline: settingsForm.tagline.trim(),
+      heroBadge: settingsForm.heroBadge.trim(),
+      heroTitle: settingsForm.heroTitle.trim(),
+      heroSubtitle: settingsForm.heroSubtitle.trim(),
+      serviceNotice: settingsForm.serviceNotice.trim(),
+      serviceHours: settingsForm.serviceHours.trim(),
+      onlineSalesEnabled: settingsForm.onlineSalesEnabled,
+      onlineSalesApprovalRef: settingsForm.onlineSalesApprovalRef.trim(),
+      onlineSalesMarket: settingsForm.onlineSalesMarket.trim(),
+    });
+    ElMessage.success('品牌设置已保存');
+    await loadSettings();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '保存失败');
+  } finally {
+    settingsSaving.value = false;
+  }
+}
+
+async function loadCategories() {
+  categoriesLoading.value = true;
+  try {
+    categories.value = await api.get<StorefrontCategory[]>(
+      '/storefront-admin/categories',
+    );
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '分类加载失败');
+  } finally {
+    categoriesLoading.value = false;
+  }
+}
+
+function openCategoryDialog(category?: StorefrontCategory) {
+  editingCategoryId.value = category?.id ?? null;
+  categoryForm.name = category?.name ?? '';
+  categoryForm.slug = category?.slug ?? '';
+  categoryForm.description = category?.description ?? '';
+  categoryForm.icon = category?.icon ?? '';
+  categoryForm.sortOrder = category?.sortOrder ?? 0;
+  categoryForm.isActive = category?.isActive ?? true;
+  categoryDialog.value = true;
+}
+
+async function saveCategory() {
+  if (!categoryForm.name.trim()) {
+    ElMessage.warning('请填写分类名称');
+    return;
+  }
+  categorySaving.value = true;
+  try {
+    const payload = {
+      name: categoryForm.name.trim(),
+      ...(categoryForm.slug.trim() ? { slug: categoryForm.slug.trim() } : {}),
+      description: categoryForm.description.trim(),
+      icon: categoryForm.icon.trim(),
+      sortOrder: categoryForm.sortOrder,
+      isActive: categoryForm.isActive,
+    };
+    if (editingCategoryId.value) {
+      await api.patch(
+        `/storefront-admin/categories/${editingCategoryId.value}`,
+        payload,
+      );
+      ElMessage.success('分类已更新');
+    } else {
+      await api.post('/storefront-admin/categories', payload);
+      ElMessage.success('分类已创建');
+    }
+    categoryDialog.value = false;
+    await loadCategories();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '保存失败');
+  } finally {
+    categorySaving.value = false;
+  }
+}
+
+async function toggleCategory(category: StorefrontCategory) {
+  try {
+    await api.patch(`/storefront-admin/categories/${category.id}`, {
+      isActive: !category.isActive,
+    });
+    await loadCategories();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '更新失败');
+  }
+}
+
+async function removeCategory(category: StorefrontCategory) {
+  try {
+    await ElMessageBox.confirm(
+      `确定删除分类「${category.name}」吗？分类下存在商品时无法删除。`,
+      '删除分类',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    );
+  } catch {
+    return;
+  }
+  try {
+    await api.delete(`/storefront-admin/categories/${category.id}`);
+    ElMessage.success('分类已删除');
+    await loadCategories();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '删除失败');
+  }
+}
+
+async function loadProducts() {
+  productsLoading.value = true;
+  try {
+    const query = new URLSearchParams({
+      page: String(productPagination.page),
+      pageSize: String(productPagination.pageSize),
+    });
+    if (productFilters.keyword.trim()) query.set('keyword', productFilters.keyword.trim());
+    if (productFilters.categoryId) query.set('categoryId', productFilters.categoryId);
+    if (productFilters.status) query.set('status', productFilters.status);
+    const result = await api.get<Page<StorefrontProductRecord>>(
+      `/storefront-admin/products?${query}`,
+    );
+    productRows.value = result.items;
+    Object.assign(productPagination, result.pagination);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '商品加载失败');
+  } finally {
+    productsLoading.value = false;
+  }
+}
+
+function searchProducts() {
+  productPagination.page = 1;
+  void loadProducts();
+}
+
+function resetProductFilters() {
+  productFilters.keyword = '';
+  productFilters.categoryId = '';
+  productFilters.status = '';
+  searchProducts();
+}
+
+function openProductDialog(product?: StorefrontProductRecord) {
+  if (!product && !categories.value.length) {
+    ElMessage.warning('请先创建至少一个分类');
+    return;
+  }
+  editingProductId.value = product?.id ?? null;
+  productForm.name = product?.name ?? '';
+  productForm.slug = product?.slug ?? '';
+  productForm.categoryId =
+    product?.categoryId ??
+    (categories.value.find((item) => item.isActive)?.id ?? categories.value[0]?.id ?? '');
+  productForm.subtitle = product?.subtitle ?? '';
+  productForm.description = product?.description ?? '';
+  productForm.brand = product?.brand ?? '';
+  productForm.origin = product?.origin ?? '';
+  productForm.spec = product?.spec ?? '';
+  productForm.referencePrice = product?.referencePrice ?? '';
+  productForm.currency = product?.currency ?? 'CNY';
+  productForm.availability = product?.availability ?? 'IN_STOCK';
+  productForm.imageUrl = product?.imageUrl ?? '';
+  productForm.gallery = (product?.gallery ?? []).join('\n');
+  productForm.tags = (product?.tags ?? []).join(', ');
+  productForm.isFeatured = product?.isFeatured ?? false;
+  productForm.isActive = product?.isActive ?? true;
+  productForm.sortOrder = product?.sortOrder ?? 0;
+  productDialog.value = true;
+}
+
+async function saveProduct() {
+  if (!productForm.name.trim()) {
+    ElMessage.warning('请填写商品名称');
+    return;
+  }
+  if (!productForm.categoryId) {
+    ElMessage.warning('请选择所属分类');
+    return;
+  }
+  if (!productForm.description.trim()) {
+    ElMessage.warning('请填写商品描述');
+    return;
+  }
+  const priceValue = String(productForm.referencePrice ?? '').trim();
+  let referencePrice: number | null = null;
+  if (priceValue) {
+    const numeric = Number(priceValue);
+    if (!Number.isFinite(numeric) || numeric < 0) {
+      ElMessage.warning('参考展示价必须为非负数字');
+      return;
+    }
+    referencePrice = numeric;
+  }
+  productSaving.value = true;
+  try {
+    const gallery = productForm.gallery
+      .split(/\n|,/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const tags = productForm.tags
+      .split(/[,，]/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const payload = {
+      name: productForm.name.trim(),
+      ...(productForm.slug.trim() ? { slug: productForm.slug.trim() } : {}),
+      categoryId: productForm.categoryId,
+      subtitle: productForm.subtitle.trim(),
+      description: productForm.description.trim(),
+      brand: productForm.brand.trim(),
+      origin: productForm.origin.trim(),
+      spec: productForm.spec.trim(),
+      referencePrice,
+      currency: productForm.currency.trim() || 'CNY',
+      availability: productForm.availability,
+      imageUrl: productForm.imageUrl.trim(),
+      gallery,
+      tags,
+      isFeatured: productForm.isFeatured,
+      isActive: productForm.isActive,
+      sortOrder: productForm.sortOrder,
+    };
+    if (editingProductId.value) {
+      await api.patch(`/storefront-admin/products/${editingProductId.value}`, payload);
+      ElMessage.success('商品已更新');
+    } else {
+      await api.post('/storefront-admin/products', payload);
+      ElMessage.success('商品已创建');
+    }
+    productDialog.value = false;
+    await Promise.all([loadProducts(), loadCategories()]);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '保存失败');
+  } finally {
+    productSaving.value = false;
+  }
+}
+
+async function toggleProductActive(product: StorefrontProductRecord) {
+  try {
+    await api.patch(`/storefront-admin/products/${product.id}`, {
+      isActive: !product.isActive,
+    });
+    await loadProducts();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '更新失败');
+  }
+}
+
+async function toggleProductFeatured(product: StorefrontProductRecord) {
+  try {
+    await api.patch(`/storefront-admin/products/${product.id}`, {
+      isFeatured: !product.isFeatured,
+    });
+    await loadProducts();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '更新失败');
+  }
+}
+
+async function removeProduct(product: StorefrontProductRecord) {
+  try {
+    await ElMessageBox.confirm(
+      `确定删除商品「${product.name}」吗？此操作不可恢复。`,
+      '删除商品',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    );
+  } catch {
+    return;
+  }
+  try {
+    await api.delete(`/storefront-admin/products/${product.id}`);
+    ElMessage.success('商品已删除');
+    await Promise.all([loadProducts(), loadCategories()]);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '删除失败');
+  }
+}
+
+async function loadAnnouncements() {
+  announcementsLoading.value = true;
+  try {
+    announcements.value = await api.get<StorefrontAnnouncement[]>(
+      '/storefront-admin/announcements',
+    );
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '公告加载失败');
+  } finally {
+    announcementsLoading.value = false;
+  }
+}
+
+function openAnnouncementDialog(item?: StorefrontAnnouncement) {
+  editingAnnouncementId.value = item?.id ?? null;
+  announcementForm.title = item?.title ?? '';
+  announcementForm.content = item?.content ?? '';
+  announcementForm.sortOrder = item?.sortOrder ?? 0;
+  announcementForm.isActive = item?.isActive ?? true;
+  announcementDialog.value = true;
+}
+
+async function saveAnnouncement() {
+  if (!announcementForm.title.trim()) {
+    ElMessage.warning('请填写公告标题');
+    return;
+  }
+  if (!announcementForm.content.trim()) {
+    ElMessage.warning('请填写公告内容');
+    return;
+  }
+  announcementSaving.value = true;
+  try {
+    const payload = {
+      title: announcementForm.title.trim(),
+      content: announcementForm.content.trim(),
+      sortOrder: announcementForm.sortOrder,
+      isActive: announcementForm.isActive,
+    };
+    if (editingAnnouncementId.value) {
+      await api.patch(
+        `/storefront-admin/announcements/${editingAnnouncementId.value}`,
+        payload,
+      );
+      ElMessage.success('公告已更新');
+    } else {
+      await api.post('/storefront-admin/announcements', payload);
+      ElMessage.success('公告已创建');
+    }
+    announcementDialog.value = false;
+    await loadAnnouncements();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '保存失败');
+  } finally {
+    announcementSaving.value = false;
+  }
+}
+
+async function toggleAnnouncement(item: StorefrontAnnouncement) {
+  try {
+    await api.patch(`/storefront-admin/announcements/${item.id}`, {
+      isActive: !item.isActive,
+    });
+    await loadAnnouncements();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '更新失败');
+  }
+}
+
+async function removeAnnouncement(item: StorefrontAnnouncement) {
+  try {
+    await ElMessageBox.confirm(
+      `确定删除公告「${item.title}」吗？`,
+      '删除公告',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    );
+  } catch {
+    return;
+  }
+  try {
+    await api.delete(`/storefront-admin/announcements/${item.id}`);
+    ElMessage.success('公告已删除');
+    await loadAnnouncements();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '删除失败');
+  }
+}
+
+async function refreshAll() {
+  await Promise.all([
+    loadSettings(),
+    loadCategories(),
+    loadProducts(),
+    loadAnnouncements(),
+  ]);
+}
+
+watch(
+  () => productPagination.page,
+  () => void loadProducts(),
+);
+
+onMounted(async () => {
+  await Promise.all([
+    loadSettings(),
+    loadCategories(),
+    loadProducts(),
+    loadAnnouncements(),
+  ]);
+});
+</script>
+
+<template>
+  <section class="page-heading">
+    <div>
+      <p class="eyebrow">
+        STOREFRONT
+      </p>
+      <h1>品牌商城内容</h1>
+      <p>维护移动端品牌展示页的自有商品、分类、公告与合规交易开关；线上交易默认关闭。</p>
+    </div>
+    <el-button
+      :loading="productsLoading || categoriesLoading || announcementsLoading"
+      @click="refreshAll"
+    >
+      刷新
+    </el-button>
+  </section>
+
+  <el-alert
+    v-if="settings.onlineSales"
+    class="storefront-alert"
+    :title="settings.onlineSales.enabled ? '已记录线上交易合规结论' : '当前仅展示商品，线上交易关闭'"
+    :description="settings.onlineSales.reason"
+    :type="settings.onlineSales.enabled ? 'warning' : 'info'"
+    :closable="false"
+    show-icon
+  />
+
+  <el-tabs v-model="activeTab">
+    <el-tab-pane
+      label="商品管理"
+      name="products"
+    >
+      <el-card
+        class="filter-card"
+        shadow="never"
+      >
+        <div class="filter-row">
+          <el-input
+            v-model.trim="productFilters.keyword"
+            placeholder="商品名称 / slug / 品牌"
+            clearable
+            @keyup.enter="searchProducts"
+          />
+          <el-select
+            v-model="productFilters.categoryId"
+            placeholder="全部分类"
+            clearable
+            @change="searchProducts"
+          >
+            <el-option
+              v-for="item in categories"
+              :key="item.id"
+              :label="item.name"
+              :value="item.id"
+            />
+          </el-select>
+          <el-select
+            v-model="productFilters.status"
+            placeholder="全部状态"
+            clearable
+            @change="searchProducts"
+          >
+            <el-option
+              label="已上架"
+              value="active"
+            />
+            <el-option
+              label="已下架"
+              value="inactive"
+            />
+          </el-select>
+          <el-button
+            type="primary"
+            @click="searchProducts"
+          >
+            查询
+          </el-button>
+          <el-button @click="resetProductFilters">
+            重置
+          </el-button>
+          <el-button
+            type="primary"
+            plain
+            @click="openProductDialog()"
+          >
+            新建商品
+          </el-button>
+        </div>
+      </el-card>
+
+      <el-card
+        class="table-card"
+        shadow="never"
+      >
+        <el-table
+          v-loading="productsLoading"
+          :data="productRows"
+        >
+          <el-table-column
+            label="商品"
+            min-width="210"
+          >
+            <template #default="{ row }">
+              <div class="storefront-product-cell">
+                <strong>{{ row.name }}</strong>
+                <small>{{ row.slug }} · {{ row.category.name }}</small>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column
+            label="参考展示价"
+            width="120"
+          >
+            <template #default="{ row }">
+              {{ row.currency }} {{ formatPrice(row.referencePrice) }}
+            </template>
+          </el-table-column>
+          <el-table-column
+            label="展示状态"
+            width="110"
+          >
+            <template #default="{ row }">
+              <el-tag
+                size="small"
+                effect="plain"
+              >
+                {{ availabilityLabels[row.availability as ProductAvailability] }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column
+            label="上架"
+            width="80"
+          >
+            <template #default="{ row }">
+              <el-switch
+                :model-value="row.isActive"
+                @change="toggleProductActive(row)"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column
+            label="精选"
+            width="80"
+          >
+            <template #default="{ row }">
+              <el-switch
+                :model-value="row.isFeatured"
+                @change="toggleProductFeatured(row)"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column
+            label="排序"
+            prop="sortOrder"
+            width="70"
+          />
+          <el-table-column
+            label="操作"
+            width="140"
+            fixed="right"
+          >
+            <template #default="{ row }">
+              <el-button
+                link
+                type="primary"
+                @click="openProductDialog(row)"
+              >
+                编辑
+              </el-button>
+              <el-button
+                link
+                type="danger"
+                @click="removeProduct(row)"
+              >
+                删除
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div
+          v-if="productPagination.total"
+          class="pagination-row"
+        >
+          <span>共 {{ productPagination.total }} 件商品</span>
+          <el-pagination
+            v-model:current-page="productPagination.page"
+            layout="prev, pager, next"
+            :page-size="productPagination.pageSize"
+            :total="productPagination.total"
+          />
+        </div>
+      </el-card>
+    </el-tab-pane>
+
+    <el-tab-pane
+      label="分类管理"
+      name="categories"
+    >
+      <el-card
+        class="table-card"
+        shadow="never"
+      >
+        <div class="storefront-tab-toolbar">
+          <span>共 {{ categories.length }} 个分类</span>
+          <el-button
+            type="primary"
+            plain
+            @click="openCategoryDialog()"
+          >
+            新建分类
+          </el-button>
+        </div>
+        <el-table
+          v-loading="categoriesLoading"
+          :data="categories"
+        >
+          <el-table-column
+            label="图标"
+            width="70"
+          >
+            <template #default="{ row }">
+              {{ row.icon || '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column
+            label="名称"
+            prop="name"
+            min-width="130"
+          />
+          <el-table-column
+            label="Slug"
+            prop="slug"
+            min-width="150"
+          />
+          <el-table-column
+            label="商品数"
+            width="90"
+          >
+            <template #default="{ row }">
+              {{ row.productCount ?? 0 }}
+            </template>
+          </el-table-column>
+          <el-table-column
+            label="排序"
+            prop="sortOrder"
+            width="70"
+          />
+          <el-table-column
+            label="启用"
+            width="80"
+          >
+            <template #default="{ row }">
+              <el-switch
+                :model-value="row.isActive"
+                @change="toggleCategory(row)"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column
+            label="操作"
+            width="140"
+            fixed="right"
+          >
+            <template #default="{ row }">
+              <el-button
+                link
+                type="primary"
+                @click="openCategoryDialog(row)"
+              >
+                编辑
+              </el-button>
+              <el-button
+                link
+                type="danger"
+                @click="removeCategory(row)"
+              >
+                删除
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-card>
+    </el-tab-pane>
+
+    <el-tab-pane
+      label="公告管理"
+      name="announcements"
+    >
+      <el-card
+        class="table-card"
+        shadow="never"
+      >
+        <div class="storefront-tab-toolbar">
+          <span>共 {{ announcements.length }} 条公告</span>
+          <el-button
+            type="primary"
+            plain
+            @click="openAnnouncementDialog()"
+          >
+            新建公告
+          </el-button>
+        </div>
+        <el-table
+          v-loading="announcementsLoading"
+          :data="announcements"
+        >
+          <el-table-column
+            label="标题"
+            prop="title"
+            min-width="160"
+          />
+          <el-table-column
+            label="内容预览"
+            min-width="240"
+          >
+            <template #default="{ row }">
+              <span class="storefront-announcement-preview">{{ row.content }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column
+            label="排序"
+            prop="sortOrder"
+            width="70"
+          />
+          <el-table-column
+            label="展示"
+            width="80"
+          >
+            <template #default="{ row }">
+              <el-switch
+                :model-value="row.isActive"
+                @change="toggleAnnouncement(row)"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column
+            label="操作"
+            width="140"
+            fixed="right"
+          >
+            <template #default="{ row }">
+              <el-button
+                link
+                type="primary"
+                @click="openAnnouncementDialog(row)"
+              >
+                编辑
+              </el-button>
+              <el-button
+                link
+                type="danger"
+                @click="removeAnnouncement(row)"
+              >
+                删除
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-card>
+    </el-tab-pane>
+
+    <el-tab-pane
+      label="品牌与合规设置"
+      name="settings"
+    >
+      <el-card
+        v-loading="settingsLoading"
+        class="panel-card"
+        shadow="never"
+      >
+        <el-form label-position="top">
+          <div class="storefront-form-grid">
+            <el-form-item label="品牌名称">
+              <el-input
+                v-model.trim="settingsForm.brandName"
+                maxlength="60"
+              />
+            </el-form-item>
+            <el-form-item label="品牌标记（1-2 字）">
+              <el-input
+                v-model.trim="settingsForm.brandMark"
+                maxlength="4"
+              />
+            </el-form-item>
+            <el-form-item
+              label="品牌副标"
+              class="span-2"
+            >
+              <el-input
+                v-model.trim="settingsForm.tagline"
+                maxlength="160"
+              />
+            </el-form-item>
+            <el-form-item
+              label="首屏标签"
+              class="span-2"
+            >
+              <el-input
+                v-model.trim="settingsForm.heroBadge"
+                maxlength="40"
+              />
+            </el-form-item>
+            <el-form-item
+              label="首屏标题"
+              class="span-2"
+            >
+              <el-input
+                v-model.trim="settingsForm.heroTitle"
+                maxlength="120"
+              />
+            </el-form-item>
+            <el-form-item
+              label="首屏说明"
+              class="span-2"
+            >
+              <el-input
+                v-model.trim="settingsForm.heroSubtitle"
+                type="textarea"
+                :rows="2"
+                maxlength="300"
+              />
+            </el-form-item>
+            <el-form-item
+              label="展示与合规提示"
+              class="span-2"
+            >
+              <el-input
+                v-model.trim="settingsForm.serviceNotice"
+                type="textarea"
+                :rows="3"
+                maxlength="500"
+              />
+            </el-form-item>
+            <el-form-item label="人工服务时间">
+              <el-input
+                v-model.trim="settingsForm.serviceHours"
+                maxlength="80"
+              />
+            </el-form-item>
+          </div>
+
+          <el-divider content-position="left">
+            线上交易合规前置条件
+          </el-divider>
+          <el-alert
+            type="warning"
+            :closable="false"
+            show-icon
+            title="仅展示商品为当前默认模式"
+            description="即使填写了合规结论并开启商户开关，服务端仍受平台运行时开关控制；当前版本不提供购物车、下单、支付或配送承诺。"
+          />
+          <div class="storefront-form-grid storefront-compliance-grid">
+            <el-form-item label="目标市场">
+              <el-input
+                v-model.trim="settingsForm.onlineSalesMarket"
+                maxlength="80"
+                placeholder="例如：中国大陆 / 日本"
+              />
+            </el-form-item>
+            <el-form-item label="书面合规结论编号或存档引用">
+              <el-input
+                v-model.trim="settingsForm.onlineSalesApprovalRef"
+                maxlength="200"
+                placeholder="例如：LEGAL-2026-001"
+              />
+            </el-form-item>
+            <el-form-item label="商户线上交易开关">
+              <el-switch
+                v-model="settingsForm.onlineSalesEnabled"
+                active-text="开启"
+                inactive-text="关闭"
+              />
+            </el-form-item>
+          </div>
+          <p class="storefront-compliance-note">
+            当前生效状态：{{ settings.onlineSales.enabled ? '已记录合规结论' : '关闭' }} · {{ settings.onlineSales.reason }}
+          </p>
+          <el-button
+            type="primary"
+            :loading="settingsSaving"
+            @click="saveSettings"
+          >
+            保存设置
+          </el-button>
+        </el-form>
+      </el-card>
+    </el-tab-pane>
+  </el-tabs>
+
+  <el-dialog
+    v-model="productDialog"
+    :title="editingProductId ? '编辑商品' : '新建商品'"
+    width="680px"
+  >
+    <el-form label-position="top">
+      <div class="storefront-form-grid">
+        <el-form-item
+          label="商品名称"
+          required
+        >
+          <el-input
+            v-model.trim="productForm.name"
+            maxlength="120"
+          />
+        </el-form-item>
+        <el-form-item label="Slug（留空自动生成）">
+          <el-input
+            v-model.trim="productForm.slug"
+            maxlength="100"
+          />
+        </el-form-item>
+        <el-form-item
+          label="所属分类"
+          required
+        >
+          <el-select
+            v-model="productForm.categoryId"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="item in activeCategoryOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="展示状态">
+          <el-select
+            v-model="productForm.availability"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="item in availabilityOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item
+          label="副标题"
+          class="span-2"
+        >
+          <el-input
+            v-model.trim="productForm.subtitle"
+            maxlength="160"
+          />
+        </el-form-item>
+        <el-form-item
+          label="商品描述"
+          required
+          class="span-2"
+        >
+          <el-input
+            v-model.trim="productForm.description"
+            type="textarea"
+            :rows="4"
+            maxlength="5000"
+          />
+        </el-form-item>
+        <el-form-item label="品牌">
+          <el-input
+            v-model.trim="productForm.brand"
+            maxlength="80"
+          />
+        </el-form-item>
+        <el-form-item label="产地">
+          <el-input
+            v-model.trim="productForm.origin"
+            maxlength="80"
+          />
+        </el-form-item>
+        <el-form-item label="规格">
+          <el-input
+            v-model.trim="productForm.spec"
+            maxlength="120"
+          />
+        </el-form-item>
+        <el-form-item label="参考展示价（非在线交易）">
+          <el-input
+            v-model="productForm.referencePrice"
+            placeholder="留空表示咨询参考价"
+          />
+        </el-form-item>
+        <el-form-item label="币种">
+          <el-input
+            v-model.trim="productForm.currency"
+            maxlength="8"
+          />
+        </el-form-item>
+        <el-form-item label="排序">
+          <el-input-number
+            v-model="productForm.sortOrder"
+            :min="0"
+            :max="9999"
+          />
+        </el-form-item>
+        <el-form-item
+          label="主图 URL"
+          class="span-2"
+        >
+          <el-input
+            v-model.trim="productForm.imageUrl"
+            maxlength="500"
+          />
+        </el-form-item>
+        <el-form-item
+          label="图集 URL（换行分隔）"
+          class="span-2"
+        >
+          <el-input
+            v-model="productForm.gallery"
+            type="textarea"
+            :rows="2"
+          />
+        </el-form-item>
+        <el-form-item
+          label="标签（逗号分隔）"
+          class="span-2"
+        >
+          <el-input v-model="productForm.tags" />
+        </el-form-item>
+        <el-form-item label="上架展示">
+          <el-switch v-model="productForm.isActive" />
+        </el-form-item>
+        <el-form-item label="首页精选">
+          <el-switch v-model="productForm.isFeatured" />
+        </el-form-item>
+      </div>
+    </el-form>
+    <template #footer>
+      <el-button @click="productDialog = false">
+        取消
+      </el-button>
+      <el-button
+        type="primary"
+        :loading="productSaving"
+        @click="saveProduct"
+      >
+        保存
+      </el-button>
+    </template>
+  </el-dialog>
+
+  <el-dialog
+    v-model="categoryDialog"
+    :title="editingCategoryId ? '编辑分类' : '新建分类'"
+    width="480px"
+  >
+    <el-form label-position="top">
+      <el-form-item
+        label="分类名称"
+        required
+      >
+        <el-input
+          v-model.trim="categoryForm.name"
+          maxlength="60"
+        />
+      </el-form-item>
+      <el-form-item label="Slug（仅小写字母、数字与连字符）">
+        <el-input
+          v-model.trim="categoryForm.slug"
+          maxlength="80"
+        />
+      </el-form-item>
+      <el-form-item label="图标字符">
+        <el-input
+          v-model.trim="categoryForm.icon"
+          maxlength="20"
+        />
+      </el-form-item>
+      <el-form-item label="描述">
+        <el-input
+          v-model.trim="categoryForm.description"
+          type="textarea"
+          :rows="3"
+          maxlength="500"
+        />
+      </el-form-item>
+      <el-form-item label="排序">
+        <el-input-number
+          v-model="categoryForm.sortOrder"
+          :min="0"
+          :max="9999"
+        />
+      </el-form-item>
+      <el-form-item label="启用">
+        <el-switch v-model="categoryForm.isActive" />
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="categoryDialog = false">
+        取消
+      </el-button>
+      <el-button
+        type="primary"
+        :loading="categorySaving"
+        @click="saveCategory"
+      >
+        保存
+      </el-button>
+    </template>
+  </el-dialog>
+
+  <el-dialog
+    v-model="announcementDialog"
+    :title="editingAnnouncementId ? '编辑公告' : '新建公告'"
+    width="520px"
+  >
+    <el-form label-position="top">
+      <el-form-item
+        label="公告标题"
+        required
+      >
+        <el-input
+          v-model.trim="announcementForm.title"
+          maxlength="120"
+        />
+      </el-form-item>
+      <el-form-item
+        label="公告内容"
+        required
+      >
+        <el-input
+          v-model.trim="announcementForm.content"
+          type="textarea"
+          :rows="5"
+          maxlength="5000"
+        />
+      </el-form-item>
+      <el-form-item label="排序">
+        <el-input-number
+          v-model="announcementForm.sortOrder"
+          :min="0"
+          :max="9999"
+        />
+      </el-form-item>
+      <el-form-item label="展示">
+        <el-switch v-model="announcementForm.isActive" />
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="announcementDialog = false">
+        取消
+      </el-button>
+      <el-button
+        type="primary"
+        :loading="announcementSaving"
+        @click="saveAnnouncement"
+      >
+        保存
+      </el-button>
+    </template>
+  </el-dialog>
+</template>
+
+<style scoped>
+.storefront-alert { margin-bottom: 16px; }
+.storefront-tab-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 13px 2px;
+  color: #7d8999;
+  font-size: 11px;
+}
+.storefront-product-cell { display: grid; gap: 3px; }
+.storefront-product-cell strong { color: #344054; font-size: 12px; }
+.storefront-product-cell small { color: #98a2b3; font-size: 10px; }
+.storefront-announcement-preview {
+  display: block;
+  overflow: hidden;
+  color: #667085;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.storefront-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+}
+.storefront-form-grid .span-2 { grid-column: span 2; }
+.storefront-compliance-grid { margin-top: 16px; }
+.storefront-compliance-note {
+  margin: 0 0 16px;
+  color: #7d8999;
+  font-size: 11px;
+  line-height: 1.7;
+}
+</style>

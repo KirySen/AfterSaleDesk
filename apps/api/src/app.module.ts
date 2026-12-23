@@ -16,6 +16,7 @@ import { OrderModule } from './modules/order/order.module';
 import { ErpModule } from './modules/erp/erp.module';
 import { AfterSaleModule } from './modules/after-sale/after-sale.module';
 import { FollowUpModule } from './modules/follow-up/follow-up.module';
+import { StorefrontModule } from './modules/storefront/storefront.module';
 
 @Module({
   imports: [
@@ -33,6 +34,7 @@ import { FollowUpModule } from './modules/follow-up/follow-up.module';
     ErpModule,
     AfterSaleModule,
     FollowUpModule,
+    StorefrontModule,
   ],
   controllers: [HealthController],
   providers: [
