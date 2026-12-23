@@ -1,15 +1,25 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { io, type Socket } from 'socket.io-client';
 import {
   api,
   getAccessToken,
+  type AfterSale,
+  type AfterSaleStatus,
+  type AfterSaleType,
   type Employee,
+  type Order,
+  type Page,
   type Ticket,
   type TimelineEvent,
 } from '../api/http';
+import {
+  afterSaleStatusLabels,
+  afterSaleTypeLabels,
+  orderStatusLabels,
+} from '../labels';
 import { useAuthStore } from '../stores/auth';
 
 const route = useRoute();
@@ -35,6 +45,18 @@ const aiSummarySource = ref('');
 const aiPriority = ref<Ticket['priority'] | null>(null);
 const aiPriorityReason = ref('');
 const aiPrioritySource = ref('');
+const customerOrders = ref<Order[]>([]);
+const selectedOrderId = ref('');
+const afterSaleForm = reactive({
+  type: 'REFUND' as AfterSaleType,
+  reason: '',
+  orderId: '',
+});
+const afterSaleSaving = ref(false);
+const afterSaleBusyId = ref<string | null>(null);
+const afterSaleNotes = reactive<Record<string, string>>({});
+const afterSalePublic = reactive<Record<string, boolean>>({});
+const afterSaleExternalRefs = reactive<Record<string, string>>({});
 let ticketSocket: Socket | null = null;
 let socketTicketId: string | null = null;
 const ticketId = computed(() => String(route.params.id));
@@ -81,12 +103,40 @@ async function load() {
     ticket.value = details;
     timeline.value = events;
     assigneeId.value = details.assigneeId ?? '';
+    selectedOrderId.value = details.orderId ?? '';
+    if (!afterSaleForm.orderId) {
+      afterSaleForm.orderId = details.orderId ?? '';
+    }
+    for (const record of details.afterSales ?? []) {
+      afterSaleNotes[record.id] = '';
+      afterSalePublic[record.id] = false;
+      afterSaleExternalRefs[record.id] = record.externalRef ?? '';
+    }
     connectTicketSocket(details.id);
-    if (isAdmin.value && details.status === 'OPEN') {
-      agents.value = await api.get<Pick<Employee, 'id' | 'email' | 'role'>[]>(
-        '/users/agents',
+    const tasks: Promise<unknown>[] = [];
+    if (isAdmin.value) {
+      tasks.push(
+        api
+          .get<Pick<Employee, 'id' | 'email' | 'role'>[]>('/users/agents')
+          .then((result) => {
+            agents.value = result;
+          })
+          .catch(() => undefined),
       );
     }
+    tasks.push(
+      api
+        .get<Page<Order>>(
+          `/orders?customerId=${encodeURIComponent(details.customerId)}&pageSize=100`,
+        )
+        .then((result) => {
+          customerOrders.value = result.items;
+        })
+        .catch(() => {
+          customerOrders.value = [];
+        }),
+    );
+    await Promise.all(tasks);
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '工单加载失败');
   } finally {
@@ -392,6 +442,82 @@ function timelineDescription(event: TimelineEvent) {
   return actionNames[event.action] ?? event.action;
 }
 
+async function updateOrderLink() {
+  if (!ticket.value) return;
+  actionLoading.value = true;
+  try {
+    await api.patch(`/tickets/${ticket.value.id}/order`, {
+      orderId: selectedOrderId.value || null,
+    });
+    ElMessage.success(selectedOrderId.value ? '工单已关联订单' : '已解除订单关联');
+    await load();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '订单关联更新失败');
+  } finally {
+    actionLoading.value = false;
+  }
+}
+
+async function createAfterSale() {
+  if (!ticket.value || !afterSaleForm.reason.trim()) {
+    ElMessage.warning('请填写售后原因');
+    return;
+  }
+  afterSaleSaving.value = true;
+  try {
+    await api.post(`/tickets/${ticket.value.id}/after-sales`, {
+      type: afterSaleForm.type,
+      reason: afterSaleForm.reason.trim(),
+      ...(afterSaleForm.orderId ? { orderId: afterSaleForm.orderId } : {}),
+    });
+    afterSaleForm.reason = '';
+    ElMessage.success('售后处理记录已创建');
+    await load();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '售后创建失败');
+  } finally {
+    afterSaleSaving.value = false;
+  }
+}
+
+async function updateAfterSale(
+  record: AfterSale,
+  payload: {
+    status?: AfterSaleStatus;
+    externalRef?: string;
+    note?: string;
+    isInternal?: boolean;
+    assigneeId?: string;
+  },
+) {
+  afterSaleBusyId.value = record.id;
+  try {
+    await api.patch(`/after-sales/${record.id}`, payload);
+    ElMessage.success('售后记录已更新');
+    afterSaleNotes[record.id] = '';
+    await load();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '售后更新失败');
+  } finally {
+    afterSaleBusyId.value = null;
+  }
+}
+
+function nextStatuses(status: AfterSaleStatus): AfterSaleStatus[] {
+  if (status === 'PENDING_REVIEW') return ['PROCESSING', 'REJECTED'];
+  if (status === 'PROCESSING') return ['WAITING_EXTERNAL', 'COMPLETED', 'REJECTED'];
+  if (status === 'WAITING_EXTERNAL') return ['PROCESSING', 'COMPLETED', 'REJECTED'];
+  return [];
+}
+
+function statusTagType(status: string) {
+  if (status === 'COMPLETED') return 'success';
+  if (status === 'REJECTED') return 'danger';
+  if (status === 'PROCESSING') return 'primary';
+  if (status === 'WAITING_EXTERNAL') return 'info';
+  return 'warning';
+}
+
 watch(ticketId, load);
 onMounted(load);
 onBeforeUnmount(() => {
@@ -671,21 +797,248 @@ onBeforeUnmount(() => {
             shadow="never"
           >
             <template #header>
-              <strong>客户与订单</strong>
+              <div class="panel-header">
+                <strong>客户与订单</strong>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  @click="router.push(`/customers/${ticket.customerId}`)"
+                >
+                  客户 360 →
+                </el-button>
+              </div>
             </template>
             <dl class="detail-facts">
-              <dt>客户</dt><dd>{{ ticket.customer.name }}</dd>
+              <dt>客户</dt>
+              <dd>
+                <el-button
+                  link
+                  type="primary"
+                  @click="router.push(`/customers/${ticket.customerId}`)"
+                >
+                  {{ ticket.customer.name }}
+                </el-button>
+              </dd>
               <dt>联系电话</dt><dd>{{ ticket.customer.phone ?? '未填写' }}</dd>
               <dt>客服</dt><dd>{{ ticket.assignee?.email ?? '待分配' }}</dd>
               <template v-if="ticket.order">
-                <dt>订单编号</dt><dd>{{ ticket.order.orderNo }}</dd>
-                <dt>订单状态</dt><dd>{{ ticket.order.status }}</dd>
+                <dt>订单编号</dt>
+                <dd>
+                  <el-button
+                    link
+                    type="primary"
+                    @click="router.push(`/orders/${ticket.order!.id}`)"
+                  >
+                    {{ ticket.order.orderNo }}
+                  </el-button>
+                </dd>
+                <dt>订单状态</dt><dd>{{ orderStatusLabels[ticket.order.status] ?? ticket.order.status }}</dd>
                 <dt>订单金额</dt><dd>{{ ticket.order.amount }}</dd>
+                <dt>商品</dt>
+                <dd>
+                  <span
+                    v-for="item in ticket.order.items ?? []"
+                    :key="item.id"
+                    style="display: block"
+                  >
+                    {{ item.title }} × {{ item.quantity }}
+                  </span>
+                  <span v-if="!ticket.order.items?.length">—</span>
+                </dd>
               </template>
               <template v-else>
                 <dt>关联订单</dt><dd>无</dd>
               </template>
             </dl>
+            <template v-if="ticket.status !== 'CLOSED' && canAct">
+              <el-divider />
+              <div class="pick-row">
+                <el-select
+                  v-model="selectedOrderId"
+                  placeholder="选择客户名下订单"
+                  clearable
+                  size="small"
+                >
+                  <el-option
+                    v-for="order in customerOrders"
+                    :key="order.id"
+                    :label="`${order.orderNo} · ${orderStatusLabels[order.status] ?? order.status}`"
+                    :value="order.id"
+                  />
+                </el-select>
+                <el-button
+                  size="small"
+                  type="primary"
+                  :loading="actionLoading"
+                  :disabled="selectedOrderId === (ticket.orderId ?? '')"
+                  @click="updateOrderLink"
+                >
+                  保存
+                </el-button>
+              </div>
+            </template>
+          </el-card>
+
+          <el-card
+            class="panel-card after-sale-card"
+            shadow="never"
+          >
+            <template #header>
+              <div class="panel-header">
+                <strong>售后处理</strong>
+                <span>{{ ticket.afterSales?.length ?? 0 }} 条记录</span>
+              </div>
+            </template>
+            <template v-if="ticket.status !== 'CLOSED' && canAct">
+              <el-select
+                v-model="afterSaleForm.type"
+                size="small"
+                placeholder="售后类型"
+                style="width: 100%; margin-bottom: 9px"
+              >
+                <el-option
+                  v-for="(label, value) in afterSaleTypeLabels"
+                  :key="value"
+                  :label="label"
+                  :value="value"
+                />
+              </el-select>
+              <el-select
+                v-model="afterSaleForm.orderId"
+                size="small"
+                clearable
+                placeholder="关联订单（默认工单订单）"
+                style="width: 100%; margin-bottom: 9px"
+              >
+                <el-option
+                  v-for="order in customerOrders"
+                  :key="order.id"
+                  :label="order.orderNo"
+                  :value="order.id"
+                />
+              </el-select>
+              <el-input
+                v-model.trim="afterSaleForm.reason"
+                type="textarea"
+                :rows="2"
+                maxlength="2000"
+                placeholder="售后原因 / 客户诉求"
+              />
+              <el-button
+                type="primary"
+                size="small"
+                style="width: 100%; margin-top: 9px"
+                :loading="afterSaleSaving"
+                :disabled="!afterSaleForm.reason.trim()"
+                @click="createAfterSale"
+              >
+                创建售后记录
+              </el-button>
+              <el-divider />
+            </template>
+            <div
+              v-for="record in ticket.afterSales ?? []"
+              :key="record.id"
+              class="after-sale-event"
+            >
+              <div class="panel-header">
+                <strong>
+                  {{ afterSaleTypeLabels[record.type] ?? record.type }} ·
+                  {{ record.reason }}
+                </strong>
+                <el-tag
+                  size="small"
+                  :type="statusTagType(record.status)"
+                >
+                  {{ afterSaleStatusLabels[record.status] ?? record.status }}
+                </el-tag>
+              </div>
+              <small>
+                {{ new Date(record.createdAt).toLocaleString('zh-CN') }}
+                <template v-if="record.assignee"> · {{ record.assignee.email }}</template>
+                <template v-if="record.externalRef"> · 外部单号 {{ record.externalRef }}</template>
+              </small>
+              <div
+                v-for="event in record.events ?? []"
+                :key="event.id"
+                style="margin-top: 6px"
+              >
+                <el-tag
+                  v-if="event.isInternal"
+                  size="small"
+                  type="warning"
+                  effect="plain"
+                >
+                  内部
+                </el-tag>
+                <span>
+                  {{ event.fromStatus ? `${afterSaleStatusLabels[event.fromStatus] ?? event.fromStatus} → ` : '' }}{{ event.toStatus ? (afterSaleStatusLabels[event.toStatus] ?? event.toStatus) : '' }}
+                  {{ event.note ? `· ${event.note}` : '' }}
+                </span>
+              </div>
+              <template v-if="canAct && nextStatuses(record.status).length">
+                <div
+                  class="pick-row"
+                  style="margin-top: 8px; flex-wrap: wrap"
+                >
+                  <el-button
+                    v-for="next in nextStatuses(record.status)"
+                    :key="next"
+                    size="small"
+                    :type="next === 'REJECTED' ? 'danger' : next === 'COMPLETED' ? 'success' : 'primary'"
+                    :loading="afterSaleBusyId === record.id"
+                    @click="updateAfterSale(record, { status: next })"
+                  >
+                    标记为{{ afterSaleStatusLabels[next] }}
+                  </el-button>
+                </div>
+                <div
+                  class="pick-row"
+                  style="margin-top: 8px"
+                >
+                  <el-input
+                    v-model="afterSaleExternalRefs[record.id]"
+                    size="small"
+                    placeholder="ERP 处理单号"
+                  />
+                  <el-button
+                    size="small"
+                    :loading="afterSaleBusyId === record.id"
+                    @click="updateAfterSale(record, { externalRef: afterSaleExternalRefs[record.id] ?? '' })"
+                  >
+                    保存
+                  </el-button>
+                </div>
+                <div
+                  class="pick-row"
+                  style="margin-top: 8px"
+                >
+                  <el-input
+                    v-model="afterSaleNotes[record.id]"
+                    size="small"
+                    placeholder="处理说明（内部/公开）"
+                  />
+                  <el-checkbox v-model="afterSalePublic[record.id]">
+                    公开给客户
+                  </el-checkbox>
+                  <el-button
+                    size="small"
+                    :loading="afterSaleBusyId === record.id"
+                    :disabled="!afterSaleNotes[record.id]?.trim()"
+                    @click="updateAfterSale(record, { note: afterSaleNotes[record.id], isInternal: !afterSalePublic[record.id] })"
+                  >
+                    添加
+                  </el-button>
+                </div>
+              </template>
+            </div>
+            <p
+              v-if="!ticket.afterSales?.length"
+              class="muted"
+            >
+              暂无售后处理记录。
+            </p>
           </el-card>
 
           <el-card

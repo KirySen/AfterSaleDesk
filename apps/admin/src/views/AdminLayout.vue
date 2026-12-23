@@ -48,6 +48,31 @@ async function signOut() {
           <span class="nav-glyph">▤</span>售后工单
         </router-link>
         <router-link
+          to="/orders"
+          :class="{ active: route.path.startsWith('/orders') }"
+        >
+          <span class="nav-glyph">▥</span>订单中心
+        </router-link>
+        <router-link
+          to="/customers"
+          :class="{ active: route.path.startsWith('/customers') }"
+        >
+          <span class="nav-glyph">◉</span>客户管理
+        </router-link>
+        <router-link
+          to="/follow-ups"
+          :class="{ active: route.path.startsWith('/follow-ups') }"
+        >
+          <span class="nav-glyph">✓</span>回访任务
+        </router-link>
+        <router-link
+          v-if="isAdmin"
+          to="/erp"
+          :class="{ active: route.path.startsWith('/erp') }"
+        >
+          <span class="nav-glyph">⇄</span>ERP 连接
+        </router-link>
+        <router-link
           v-if="isAdmin"
           to="/audit-logs"
           :class="{ active: route.path === '/audit-logs' }"
@@ -65,7 +90,7 @@ async function signOut() {
     <div class="main-shell">
       <header class="admin-topbar">
         <div class="breadcrumb">
-          AfterSale Desk <span>/</span> {{ route.meta.title ?? (route.path.startsWith('/tickets') ? '售后工单' : route.path === '/dashboard' ? '运营看板' : '操作审计') }}
+          AfterSale Desk <span>/</span> {{ route.meta.title ?? (route.path.startsWith('/tickets') ? '售后工单' : route.path === '/dashboard' ? '运营看板' : '工作台') }}
         </div>
         <div class="topbar-user">
           <span class="role-badge">{{ auth.user?.role === 'ADMIN' ? '管理员' : '客服' }}</span>

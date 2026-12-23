@@ -2,7 +2,14 @@
 import { onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
-import { api, type Page, type Ticket } from '../api/http';
+import {
+  api,
+  type CustomerSummary,
+  type Order,
+  type Page,
+  type Ticket,
+} from '../api/http';
+import { orderStatusLabels } from '../labels';
 import { useAuthStore } from '../stores/auth';
 
 const router = useRouter();
@@ -11,6 +18,17 @@ const rows = ref<Ticket[]>([]);
 const loading = ref(false);
 const pagination = reactive({ page: 1, pageSize: 20, total: 0 });
 const filters = reactive({ status: '', priority: '', assigneeId: '' });
+const createVisible = ref(false);
+const saving = ref(false);
+const customerOptions = ref<CustomerSummary[]>([]);
+const orderOptions = ref<Order[]>([]);
+const createForm = reactive({
+  subject: '',
+  description: '',
+  customerId: '',
+  orderId: '',
+  priority: 'NORMAL',
+});
 
 const statusOptions = [
   { value: 'OPEN', label: '待分配' },
@@ -67,6 +85,69 @@ function openTicket(ticket: Ticket) {
   void router.push(`/tickets/${ticket.id}`);
 }
 
+async function openCreate() {
+  createForm.subject = '';
+  createForm.description = '';
+  createForm.customerId = '';
+  createForm.orderId = '';
+  createForm.priority = 'NORMAL';
+  orderOptions.value = [];
+  createVisible.value = true;
+  try {
+    const response = await api.get<Page<CustomerSummary>>('/customers?pageSize=100');
+    customerOptions.value = response.items;
+  } catch {
+    customerOptions.value = [];
+  }
+}
+
+watch(
+  () => createForm.customerId,
+  async (customerId) => {
+    createForm.orderId = '';
+    if (!customerId) {
+      orderOptions.value = [];
+      return;
+    }
+    try {
+      const response = await api.get<Page<Order>>(
+        `/orders?customerId=${encodeURIComponent(customerId)}&pageSize=100`,
+      );
+      orderOptions.value = response.items;
+    } catch {
+      orderOptions.value = [];
+    }
+  },
+);
+
+async function createTicket() {
+  if (!createForm.subject.trim() || !createForm.description.trim()) {
+    ElMessage.warning('请填写工单主题和问题描述');
+    return;
+  }
+  if (!createForm.customerId && !createForm.orderId) {
+    ElMessage.warning('请选择客户或关联订单');
+    return;
+  }
+  saving.value = true;
+  try {
+    const ticket = await api.post<Ticket>('/tickets', {
+      subject: createForm.subject.trim(),
+      description: createForm.description.trim(),
+      ...(createForm.customerId ? { customerId: createForm.customerId } : {}),
+      ...(createForm.orderId ? { orderId: createForm.orderId } : {}),
+      priority: createForm.priority,
+    });
+    createVisible.value = false;
+    ElMessage.success('工单已创建');
+    await router.push(`/tickets/${ticket.id}`);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '工单创建失败');
+  } finally {
+    saving.value = false;
+  }
+}
+
 watch(() => pagination.page, load);
 onMounted(load);
 </script>
@@ -80,12 +161,20 @@ onMounted(load);
       <h1>售后工单</h1>
       <p>筛选、分配并跟进客户售后申请</p>
     </div>
-    <el-button
-      :loading="loading"
-      @click="load"
-    >
-      刷新
-    </el-button>
+    <div class="heading-actions">
+      <el-button
+        type="primary"
+        @click="openCreate"
+      >
+        新建工单
+      </el-button>
+      <el-button
+        :loading="loading"
+        @click="load"
+      >
+        刷新
+      </el-button>
+    </div>
   </section>
 
   <el-card
@@ -235,4 +324,86 @@ onMounted(load);
       />
     </div>
   </el-card>
+
+  <el-dialog
+    v-model="createVisible"
+    title="新建售后工单"
+    width="560px"
+  >
+    <el-form label-width="88px">
+      <el-form-item label="客户">
+        <el-select
+          v-model="createForm.customerId"
+          filterable
+          clearable
+          placeholder="选择客户"
+          style="width: 100%"
+        >
+          <el-option
+            v-for="customer in customerOptions"
+            :key="customer.id"
+            :label="`${customer.name} · ${customer.phone ?? '无手机号'}`"
+            :value="customer.id"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="关联订单">
+        <el-select
+          v-model="createForm.orderId"
+          clearable
+          :disabled="!createForm.customerId"
+          placeholder="选择该客户名下订单（可不选）"
+          style="width: 100%"
+        >
+          <el-option
+            v-for="order in orderOptions"
+            :key="order.id"
+            :label="`${order.orderNo} · ${orderStatusLabels[order.status] ?? order.status}`"
+            :value="order.id"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="优先级">
+        <el-select
+          v-model="createForm.priority"
+          style="width: 100%"
+        >
+          <el-option
+            v-for="item in priorityOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="主题">
+        <el-input
+          v-model.trim="createForm.subject"
+          maxlength="120"
+          placeholder="例如：客户来电反馈商品破损"
+        />
+      </el-form-item>
+      <el-form-item label="问题描述">
+        <el-input
+          v-model.trim="createForm.description"
+          type="textarea"
+          :rows="4"
+          maxlength="5000"
+          placeholder="记录客户诉求与已知情况"
+        />
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="createVisible = false">
+        取消
+      </el-button>
+      <el-button
+        type="primary"
+        :loading="saving"
+        @click="createTicket"
+      >
+        创建工单
+      </el-button>
+    </template>
+  </el-dialog>
 </template>

@@ -12,6 +12,10 @@ import { AuditModule } from './modules/audit/audit.module';
 import { AttachmentModule } from './modules/attachment/attachment.module';
 import { UserModule } from './modules/user/user.module';
 import { AiModule } from './modules/ai/ai.module';
+import { OrderModule } from './modules/order/order.module';
+import { ErpModule } from './modules/erp/erp.module';
+import { AfterSaleModule } from './modules/after-sale/after-sale.module';
+import { FollowUpModule } from './modules/follow-up/follow-up.module';
 
 @Module({
   imports: [
@@ -25,6 +29,10 @@ import { AiModule } from './modules/ai/ai.module';
     AttachmentModule,
     UserModule,
     AiModule,
+    OrderModule,
+    ErpModule,
+    AfterSaleModule,
+    FollowUpModule,
   ],
   controllers: [HealthController],
   providers: [

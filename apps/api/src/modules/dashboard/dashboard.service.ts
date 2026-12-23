@@ -1,5 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import {
+  AfterSaleStatus,
+  AfterSaleType,
+  FollowUpStatus,
+  OrderStatus,
   TicketPriority,
   TicketStatus,
 } from '@prisma/client';
@@ -13,8 +17,25 @@ export class DashboardService {
   async summary(actor: TicketActor) {
     const tenantWhere = { tenantId: actor.tenantId };
     const now = new Date();
-    const [total, statusGroups, priorityGroups, slaRows, overdueOpenCount] =
-      await Promise.all([
+    const last7Days = new Date(now.getTime() - 7 * 86_400_000);
+    const [
+      total,
+      statusGroups,
+      priorityGroups,
+      slaRows,
+      overdueOpenCount,
+      orderTotal,
+      orderStatusGroups,
+      orderAmountAggregate,
+      ordersLast7Days,
+      customerTotal,
+      afterSaleTotal,
+      afterSaleStatusGroups,
+      afterSaleTypeGroups,
+      followUpPending,
+      followUpOverdue,
+      followUpCompleted,
+    ] = await Promise.all([
         this.prisma.ticket.count({ where: tenantWhere }),
         this.prisma.ticket.groupBy({
           by: ['status'],
@@ -53,6 +74,44 @@ export class DashboardService {
             slaDueAt: { lt: now },
           },
         }),
+        this.prisma.order.count({ where: tenantWhere }),
+        this.prisma.order.groupBy({
+          by: ['status'],
+          where: tenantWhere,
+          _count: { _all: true },
+        }),
+        this.prisma.order.aggregate({
+          where: tenantWhere,
+          _sum: { amount: true },
+        }),
+        this.prisma.order.count({
+          where: { ...tenantWhere, placedAt: { gte: last7Days } },
+        }),
+        this.prisma.customer.count({ where: tenantWhere }),
+        this.prisma.afterSaleRequest.count({ where: tenantWhere }),
+        this.prisma.afterSaleRequest.groupBy({
+          by: ['status'],
+          where: tenantWhere,
+          _count: { _all: true },
+        }),
+        this.prisma.afterSaleRequest.groupBy({
+          by: ['type'],
+          where: tenantWhere,
+          _count: { _all: true },
+        }),
+        this.prisma.followUpTask.count({
+          where: { ...tenantWhere, status: FollowUpStatus.PENDING },
+        }),
+        this.prisma.followUpTask.count({
+          where: {
+            ...tenantWhere,
+            status: FollowUpStatus.PENDING,
+            dueAt: { lt: now },
+          },
+        }),
+        this.prisma.followUpTask.count({
+          where: { ...tenantWhere, status: FollowUpStatus.COMPLETED },
+        }),
       ]);
 
     const byStatus = Object.fromEntries(
@@ -66,6 +125,24 @@ export class DashboardService {
     }
     for (const group of priorityGroups) {
       byPriority[group.priority] = group._count._all;
+    }
+    const byOrderStatus = Object.fromEntries(
+      Object.values(OrderStatus).map((status) => [status, 0]),
+    ) as Record<OrderStatus, number>;
+    for (const group of orderStatusGroups) {
+      byOrderStatus[group.status] = group._count._all;
+    }
+    const byAfterSaleStatus = Object.fromEntries(
+      Object.values(AfterSaleStatus).map((status) => [status, 0]),
+    ) as Record<AfterSaleStatus, number>;
+    for (const group of afterSaleStatusGroups) {
+      byAfterSaleStatus[group.status] = group._count._all;
+    }
+    const byAfterSaleType = Object.fromEntries(
+      Object.values(AfterSaleType).map((type) => [type, 0]),
+    ) as Record<AfterSaleType, number>;
+    for (const group of afterSaleTypeGroups) {
+      byAfterSaleType[group.type] = group._count._all;
     }
     const sla = slaRows[0];
     const resolvedCount = Number(sla?.resolvedCount ?? 0);
@@ -90,6 +167,25 @@ export class DashboardService {
             : Math.round(
                 (Number(sla?.resolvedOnTimeCount ?? 0) / resolvedCount) * 100,
               ),
+      },
+      orders: {
+        total: orderTotal,
+        totalAmount: orderAmountAggregate._sum.amount,
+        last7Days: ordersLast7Days,
+        byStatus: byOrderStatus,
+      },
+      customers: {
+        total: customerTotal,
+      },
+      afterSales: {
+        total: afterSaleTotal,
+        byStatus: byAfterSaleStatus,
+        byType: byAfterSaleType,
+      },
+      followUps: {
+        pending: followUpPending,
+        overdue: followUpOverdue,
+        completed: followUpCompleted,
       },
     };
   }

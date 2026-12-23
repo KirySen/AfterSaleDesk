@@ -24,8 +24,10 @@ import { AuthenticatedUser } from '../auth/auth.types';
 import { AssignTicketDto } from './dto/assign-ticket.dto';
 import { ChangeTicketStatusDto } from './dto/change-ticket-status.dto';
 import { ClaimTicketDto } from './dto/claim-ticket.dto';
+import { CreateEmployeeTicketDto } from './dto/create-employee-ticket.dto';
 import { CreateTicketMessageDto } from './dto/create-ticket-message.dto';
 import { ListTicketsDto } from './dto/list-tickets.dto';
+import { SetTicketOrderDto } from './dto/set-ticket-order.dto';
 import { TicketService } from './ticket.service';
 
 @Controller('tickets')
@@ -43,6 +45,27 @@ export class TicketController {
     @Query() filters: ListTicketsDto,
   ) {
     return this.ticketService.list(user, filters);
+  }
+
+  @Post()
+  @ApiOperation({ summary: '员工代客户创建工单并可关联订单' })
+  @ApiCreatedResponse({ description: '工单、首条公开消息和审计记录已写入' })
+  create(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() input: CreateEmployeeTicketDto,
+  ) {
+    return this.ticketService.create(user, input);
+  }
+
+  @Patch(':id/order')
+  @ApiOperation({ summary: '为工单关联或解除关联同客户订单' })
+  @ApiOkResponse({ description: '工单订单关联已更新并写入审计' })
+  setOrder(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') ticketId: string,
+    @Body() input: SetTicketOrderDto,
+  ) {
+    return this.ticketService.setOrder(user, ticketId, input);
   }
 
   @Get(':id')

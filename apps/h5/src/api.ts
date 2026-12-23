@@ -27,6 +27,58 @@ export interface TicketAttachment {
   createdAt: string;
 }
 
+export interface CustomerOrderItem {
+  id: string;
+  sku: string | null;
+  title: string;
+  quantity: number;
+  unitAmount: string | number;
+}
+
+export interface CustomerOrder {
+  id: string;
+  orderNo: string;
+  status:
+    | 'PENDING_PAYMENT'
+    | 'PAID'
+    | 'SHIPPED'
+    | 'FULFILLED'
+    | 'COMPLETED'
+    | 'CANCELLED'
+    | 'REFUNDED';
+  amount: string | number;
+  currency: string;
+  placedAt: string;
+  logisticsSummary: string | null;
+  items: CustomerOrderItem[];
+  tickets?: Array<{
+    id: string;
+    ticketNo: string;
+    subject: string;
+    status: string;
+    createdAt: string;
+  }>;
+}
+
+export interface CustomerAfterSaleEvent {
+  id: string;
+  actorType: string;
+  fromStatus: string | null;
+  toStatus: string | null;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface CustomerAfterSale {
+  id: string;
+  type: string;
+  status: string;
+  reason: string;
+  createdAt: string;
+  updatedAt: string;
+  events: CustomerAfterSaleEvent[];
+}
+
 export interface CustomerTicket {
   id: string;
   ticketNo: string;
@@ -43,6 +95,8 @@ export interface CustomerTicket {
   updatedAt?: string;
   messages: TicketMessage[];
   attachments?: TicketAttachment[];
+  order?: CustomerOrder | null;
+  afterSales?: CustomerAfterSale[];
 }
 
 interface Page<T> {
@@ -178,6 +232,18 @@ export const customerApi = {
     return request<Page<CustomerTicket>>(`/customer/tickets?page=${page}`);
   },
 
+  orders(page = 1) {
+    return request<Page<CustomerOrder>>(
+      `/customer/orders?page=${page}&pageSize=50`,
+    );
+  },
+
+  order(id: string) {
+    return request<CustomerOrder>(
+      `/customer/orders/${encodeURIComponent(id)}`,
+    );
+  },
+
   ticket(id: string) {
     return request<CustomerTicket>(`/customer/tickets/${encodeURIComponent(id)}`);
   },
@@ -247,4 +313,30 @@ export const ticketStatusLabels: Record<CustomerTicket['status'], string> = {
   WAITING_CUSTOMER: '待补充',
   RESOLVED: '已解决',
   CLOSED: '已关闭',
+};
+
+export const orderStatusLabels: Record<CustomerOrder['status'], string> = {
+  PENDING_PAYMENT: '待付款',
+  PAID: '已付款',
+  SHIPPED: '已发货',
+  FULFILLED: '已履约',
+  COMPLETED: '已完成',
+  CANCELLED: '已取消',
+  REFUNDED: '已退款',
+};
+
+export const afterSaleTypeLabels: Record<string, string> = {
+  RETURN: '退货',
+  REFUND: '退款',
+  EXCHANGE: '换货',
+  RESEND: '补发',
+  OTHER: '其他',
+};
+
+export const afterSaleStatusLabels: Record<string, string> = {
+  PENDING_REVIEW: '待审核',
+  PROCESSING: '处理中',
+  WAITING_EXTERNAL: '等待外部处理',
+  COMPLETED: '已完成',
+  REJECTED: '已拒绝',
 };

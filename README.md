@@ -22,6 +22,7 @@
 - [x] 全栈 Docker 镜像构建与 Compose 冒烟验证（H5 / Admin / API / Swagger / 登录 / 看板）
 - [x] PostgreSQL Row Level Security（非 owner 受限角色 + 每请求租户事务）
 - [x] AI 售后助手后端：知识库 FAQ 检索与引用、回复草稿、工单摘要、优先级建议（规则兜底）
+- [x] 第一版：ERP 只读订单同步（Mock / 通用 HTTP 适配器）、订单中心、售后处理流程、客户 360 与内部备注、人工回访任务、扩展运营报表
 - [ ] AI 效果评测脚本、H5 FAQ 交互界面（需配置模型提供方并补充真实评测；管理端工单详情已接入草稿/摘要/优先级建议）
 
 详细架构、ER 图和一致性设计见 [`docs/architecture.md`](docs/architecture.md)。
@@ -108,6 +109,44 @@ API 的每个带租户上下文的请求在事务中执行 `set_config('app.tena
 到期仍未解决且尚未预警的工单会写入 `TICKET_SLA_BREACHED` 审计事件。
 队列使用幂等条件更新防重复，投递失败不会回滚已提交的工单，看板实时聚合仍是 SLA 指标来源。
 本地无 Redis 或测试环境可设置 `SLA_QUEUE_ENABLED=false` 关闭后台任务。
+
+## 订单、售后与客户运营（第一版）
+
+本版本范围边界：
+
+- 系统**只读**接入一个 ERP，不修改 ERP 的库存、发货和支付信息；每个租户第一版仅支持配置一个 ERP 连接。
+- 系统不执行真实退款、扣款、发货或补发，只记录售后处理结果、员工备注和 ERP 外部处理单号。
+- 系统不自动向消费者发送营销或回访消息；回访任务仅供员工手动执行并记录结果。
+- 不包含 SaaS 套餐收费与在线支付。
+- 所有订单、售后、客户、回访数据都带 `tenantId` 并启用 PostgreSQL RLS；消费者只能查看本人订单、本人工单及公开售后进度，内部备注、内部事件、内部附件和 ERP 敏感字段不会返回给消费者。
+
+ERP 适配器：
+
+- `MOCK`：按连接配置中的 `samplePrefix`、`customerPhone` 生成固定演示订单，便于开发与验收。
+- `HTTP`：调用 `GET {baseUrl}/orders?updatedSince=...&cursor=...`，使用 `Authorization: Bearer <apiKey>`；
+  返回 `{ "orders": [...], "nextCursor": "..." }`，订单字段包含 `externalId/orderNo/amount/status/placedAt/items` 等，适配真实 ERP 时按厂商 API 扩展该适配器即可。
+- 凭证使用 AES-256-GCM 加密保存，优先使用环境变量 `ERP_CREDENTIAL_KEY`（至少 16 字符），未配置时回退到 `JWT_ACCESS_SECRET`；接口不会返回凭证或密文。
+- 同步按 `tenantId + source + externalOrderId` 幂等 upsert，重复同步只更新订单与商品项，不产生重复订单；匹配客户优先按规范化手机号匹配本租户唯一客户，手机号重复时不会错误归属。
+- 每次同步都会写入 `ErpSyncRun`，记录获取/新增/更新/失败数量与错误摘要。
+
+主要接口：
+
+- ERP（管理员）：`GET/POST/PATCH/DELETE /api/v1/erp/connections`、`POST /api/v1/erp/connections/:id/sync`、`GET /api/v1/erp/sync-runs`。
+- 订单（员工）：`GET /api/v1/orders`、`GET /api/v1/orders/:id`。
+- 订单（消费者本人）：`GET /api/v1/customer/orders`、`GET /api/v1/customer/orders/:id`。
+- 工单：员工 `POST /api/v1/tickets` 可代客户建单，`PATCH /api/v1/tickets/:id/order` 可关联/解除同客户订单；消费者提单时传入的 `orderId` 必须属于本人。
+- 售后处理：`GET/POST /api/v1/tickets/:ticketId/after-sales`、`GET/PATCH /api/v1/after-sales/:id`。
+  状态流转为 `PENDING_REVIEW → PROCESSING/REJECTED`、`PROCESSING → WAITING_EXTERNAL/COMPLETED/REJECTED`、
+  `WAITING_EXTERNAL → PROCESSING/COMPLETED/REJECTED`；售后事件可标记 `isInternal`，消费者端仅返回公开事件。
+- 客户 CRM：`GET /api/v1/customers`、`GET /api/v1/customers/:id`、`POST /api/v1/customers/:id/notes`（内部备注）。
+- 回访任务：`GET/POST /api/v1/follow-ups`、`GET/PATCH /api/v1/follow-ups/:id`；相同客户/工单/订单/标题的待处理任务会去重，客服仅能查看和操作自己的任务。
+- 看板 `GET /api/v1/dashboard/summary` 在原有工单/SLA 指标基础上增加订单、客户、售后处理和待回访/逾期指标。
+
+管理端新增入口：订单中心、客户管理（客户 360、内部备注、创建回访）、回访任务、ERP 连接；
+工单详情支持维护关联订单、创建和推进售后处理；H5 支持从本人订单中选择关联订单，并展示订单信息与售后公开进度。
+本地验收流程：管理员登录 → ERP 连接创建 `MOCK` 连接（客户手机号填演示消费者 `+15555550100`）→ 立即同步 → 订单中心查看订单
+→ 消费者 H5 登录后看到本人订单 → 选择订单提交售后申请 → 管理员工单详情创建并推进售后、添加内部/公开事件
+→ 客户详情添加内部备注并创建回访任务 → 客服完成任务、查看看板和同步记录。
 
 ## AI 售后助手（可选）
 

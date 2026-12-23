@@ -1,0 +1,210 @@
+<script setup lang="ts">
+import { onMounted, reactive, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
+import { ElMessage } from 'element-plus';
+import { api, type Order, type Page } from '../api/http';
+import { orderStatusLabels } from '../labels';
+
+const router = useRouter();
+const rows = ref<Order[]>([]);
+const loading = ref(false);
+const pagination = reactive({ page: 1, pageSize: 20, total: 0 });
+const filters = reactive({ keyword: '', status: '', source: '' });
+
+const statusOptions = Object.entries(orderStatusLabels).map(([value, label]) => ({
+  value,
+  label,
+}));
+
+async function load() {
+  loading.value = true;
+  try {
+    const query = new URLSearchParams({
+      page: String(pagination.page),
+      pageSize: String(pagination.pageSize),
+    });
+    for (const [key, value] of Object.entries(filters)) {
+      if (value) query.set(key, value);
+    }
+    const response = await api.get<Page<Order>>(`/orders?${query}`);
+    rows.value = response.items;
+    Object.assign(pagination, response.pagination);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '订单加载失败');
+  } finally {
+    loading.value = false;
+  }
+}
+
+function search() {
+  pagination.page = 1;
+  void load();
+}
+
+function reset() {
+  filters.keyword = '';
+  filters.status = '';
+  filters.source = '';
+  search();
+}
+
+watch(() => pagination.page, load);
+onMounted(load);
+</script>
+
+<template>
+  <section class="page-heading">
+    <div>
+      <p class="eyebrow">
+        ORDERS
+      </p>
+      <h1>订单中心</h1>
+      <p>查看 ERP 同步到本租户的订单与买家信息</p>
+    </div>
+    <el-button
+      :loading="loading"
+      @click="load"
+    >
+      刷新
+    </el-button>
+  </section>
+
+  <el-card
+    class="filter-card"
+    shadow="never"
+  >
+    <div class="filter-row">
+      <el-input
+        v-model.trim="filters.keyword"
+        placeholder="订单号 / 客户 / 手机号"
+        clearable
+        @keyup.enter="search"
+      />
+      <el-select
+        v-model="filters.status"
+        placeholder="全部状态"
+        clearable
+        @change="search"
+      >
+        <el-option
+          v-for="item in statusOptions"
+          :key="item.value"
+          :label="item.label"
+          :value="item.value"
+        />
+      </el-select>
+      <el-input
+        v-model.trim="filters.source"
+        placeholder="来源（MOCK / HTTP）"
+        clearable
+        @keyup.enter="search"
+      />
+      <el-button
+        type="primary"
+        @click="search"
+      >
+        查询
+      </el-button>
+      <el-button @click="reset">
+        重置
+      </el-button>
+    </div>
+  </el-card>
+
+  <el-card
+    class="table-card"
+    shadow="never"
+  >
+    <el-table
+      v-loading="loading"
+      :data="rows"
+      row-key="id"
+      empty-text="暂无订单，请先在 ERP 连接中同步"
+      @row-click="(row: Order) => router.push(`/orders/${row.id}`)"
+    >
+      <el-table-column
+        prop="orderNo"
+        label="订单号"
+        min-width="180"
+      >
+        <template #default="{ row }">
+          <span class="ticket-number">{{ row.orderNo }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="客户"
+        min-width="150"
+      >
+        <template #default="{ row }">
+          {{ row.customer?.name ?? row.customerName ?? '未匹配客户' }}
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="手机号"
+        min-width="140"
+      >
+        <template #default="{ row }">
+          {{ row.customer?.phone ?? row.customerPhone ?? '—' }}
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="金额"
+        width="120"
+      >
+        <template #default="{ row }">
+          {{ row.currency }} {{ row.amount }}
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="状态"
+        width="120"
+      >
+        <template #default="{ row }">
+          <el-tag effect="light">
+            {{ orderStatusLabels[row.status] ?? row.status }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="来源"
+        width="90"
+      >
+        <template #default="{ row }">
+          {{ row.source }}
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="下单时间"
+        min-width="170"
+      >
+        <template #default="{ row }">
+          {{ new Date(row.placedAt).toLocaleString('zh-CN') }}
+        </template>
+      </el-table-column>
+      <el-table-column
+        label=""
+        width="80"
+        align="right"
+      >
+        <template #default>
+          <el-button
+            link
+            type="primary"
+          >
+            查看 →
+          </el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+    <div class="pagination-row">
+      <span>共 {{ pagination.total }} 条订单</span>
+      <el-pagination
+        v-model:current-page="pagination.page"
+        :page-size="pagination.pageSize"
+        :total="pagination.total"
+        layout="prev, pager, next"
+        background
+      />
+    </div>
+  </el-card>
+</template>

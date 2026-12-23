@@ -45,6 +45,66 @@ const customerAttachments = {
   },
 } satisfies Prisma.AttachmentFindManyArgs;
 
+const customerTicketOrder = {
+  select: {
+    id: true,
+    orderNo: true,
+    status: true,
+    amount: true,
+    currency: true,
+    placedAt: true,
+    logisticsSummary: true,
+    items: {
+      select: {
+        id: true,
+        sku: true,
+        title: true,
+        quantity: true,
+        unitAmount: true,
+      },
+    },
+  },
+} satisfies Prisma.Ticket$orderArgs;
+
+const publicAfterSales = {
+  orderBy: { createdAt: Prisma.SortOrder.desc },
+  select: {
+    id: true,
+    type: true,
+    status: true,
+    reason: true,
+    createdAt: true,
+    updatedAt: true,
+    events: {
+      where: { isInternal: false },
+      orderBy: { createdAt: Prisma.SortOrder.asc },
+      select: {
+        id: true,
+        actorType: true,
+        fromStatus: true,
+        toStatus: true,
+        note: true,
+        createdAt: true,
+      },
+    },
+  },
+} satisfies Prisma.Ticket$afterSalesArgs;
+
+const customerTicketSelect = {
+  id: true,
+  ticketNo: true,
+  subject: true,
+  status: true,
+  priority: true,
+  version: true,
+  createdAt: true,
+  updatedAt: true,
+  order: customerTicketOrder,
+  afterSales: publicAfterSales,
+  messages: publicMessages,
+  attachments: customerAttachments,
+} satisfies Prisma.TicketSelect;
+
 @Injectable()
 export class CustomerTicketService {
   constructor(
@@ -66,18 +126,7 @@ export class CustomerTicketService {
     const [items, total] = await Promise.all([
       this.prisma.ticket.findMany({
         where,
-        select: {
-          id: true,
-          ticketNo: true,
-          subject: true,
-          status: true,
-          priority: true,
-          version: true,
-          createdAt: true,
-          updatedAt: true,
-          messages: publicMessages,
-          attachments: customerAttachments,
-        },
+        select: customerTicketSelect,
         orderBy: { createdAt: Prisma.SortOrder.desc },
         skip: (page - 1) * pageSize,
         take: pageSize,
@@ -103,18 +152,7 @@ export class CustomerTicketService {
         tenantId: customer.tenantId,
         customerId: customer.id,
       },
-      select: {
-        id: true,
-        ticketNo: true,
-        subject: true,
-        status: true,
-        priority: true,
-        version: true,
-        createdAt: true,
-        updatedAt: true,
-        messages: publicMessages,
-        attachments: customerAttachments,
-      },
+      select: customerTicketSelect,
     });
     if (!ticket) {
       throw new NotFoundException('Ticket not found');
@@ -171,17 +209,7 @@ export class CustomerTicketService {
             },
           },
         },
-        select: {
-          id: true,
-          ticketNo: true,
-          subject: true,
-          status: true,
-          priority: true,
-          version: true,
-          createdAt: true,
-          messages: publicMessages,
-          attachments: customerAttachments,
-        },
+        select: customerTicketSelect,
       });
       await tx.auditLog.create({
         data: {

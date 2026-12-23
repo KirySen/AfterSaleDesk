@@ -9,12 +9,16 @@ import {
 } from 'vue';
 import { io, type Socket } from 'socket.io-client';
 import {
+  afterSaleStatusLabels,
+  afterSaleTypeLabels,
   customerApi,
   clearSession,
   getRefreshToken,
   getToken,
+  orderStatusLabels,
   setSession,
   ticketStatusLabels,
+  type CustomerOrder,
   type CustomerProfile,
   type CustomerTicket,
   type TicketAttachment,
@@ -22,6 +26,7 @@ import {
 
 const profile = ref<CustomerProfile | null>(null);
 const tickets = ref<CustomerTicket[]>([]);
+const orders = ref<CustomerOrder[]>([]);
 const selectedTicket = ref<CustomerTicket | null>(null);
 const attachmentUrls = ref<Record<string, string>>({});
 const previewAttachment = ref<{
@@ -43,6 +48,15 @@ function showError(error: unknown) {
   errorMessage.value =
     error instanceof Error ? error.message : '操作失败，请稍后重试';
   successMessage.value = '';
+}
+
+async function refreshOrders() {
+  const result = await customerApi.orders();
+  orders.value = result.items;
+}
+
+async function refreshWorkspace(selectId?: string) {
+  await Promise.all([refreshTickets(selectId), refreshOrders()]);
 }
 
 async function refreshTickets(selectId?: string) {
@@ -149,6 +163,8 @@ async function reauthenticateTicketSocket() {
     clearSession();
     profile.value = null;
     tickets.value = [];
+    orders.value = [];
+    orders.value = [];
     selectedTicket.value = null;
   }
 }
@@ -170,7 +186,7 @@ async function signIn() {
     const result = await customerApi.login(loginForm);
     setSession(result.accessToken, result.refreshToken);
     profile.value = result.customer;
-    await refreshTickets();
+    await refreshWorkspace();
   } catch (error) {
     showError(error);
   } finally {
@@ -182,7 +198,7 @@ async function restoreSession() {
   if (!getToken()) return;
   try {
     profile.value = await customerApi.profile();
-    await refreshTickets();
+    await refreshWorkspace();
   } catch {
     clearSession();
     profile.value = null;
@@ -196,15 +212,13 @@ async function submitTicket() {
     const ticket = await customerApi.createTicket({
       subject: createForm.subject,
       description: createForm.description,
-      ...(createForm.orderId.trim()
-        ? { orderId: createForm.orderId.trim() }
-        : {}),
+      ...(createForm.orderId ? { orderId: createForm.orderId } : {}),
     });
     createForm.subject = '';
     createForm.description = '';
     createForm.orderId = '';
     successMessage.value = '售后申请已提交';
-    await refreshTickets(ticket.id);
+    await refreshWorkspace(ticket.id);
   } catch (error) {
     showError(error);
   } finally {
@@ -302,6 +316,8 @@ async function signOut() {
     clearSession();
     profile.value = null;
     tickets.value = [];
+    orders.value = [];
+    orders.value = [];
     selectedTicket.value = null;
   }
 }
@@ -478,12 +494,19 @@ onBeforeUnmount(() => {
               >
             </label>
             <label>
-              订单 ID <span class="optional">选填</span>
-              <input
-                v-model.trim="createForm.orderId"
-                maxlength="64"
-                placeholder="如需关联订单，请输入订单 ID"
-              >
+              关联订单 <span class="optional">选填</span>
+              <select v-model="createForm.orderId">
+                <option value="">
+                  不关联订单
+                </option>
+                <option
+                  v-for="order in orders"
+                  :key="order.id"
+                  :value="order.id"
+                >
+                  {{ order.orderNo }} · {{ orderStatusLabels[order.status] }} · {{ order.currency }} {{ order.amount }}
+                </option>
+              </select>
             </label>
             <label>
               问题描述
@@ -502,6 +525,57 @@ onBeforeUnmount(() => {
               提交申请 <span aria-hidden="true">→</span>
             </button>
           </form>
+
+          <section class="card orders-card">
+            <div class="section-title">
+              <div>
+                <p class="eyebrow">
+                  MY ORDERS
+                </p>
+                <h2>我的订单 <span class="count">{{ orders.length }}</span></h2>
+              </div>
+              <button
+                type="button"
+                class="text-button"
+                @click="refreshOrders()"
+              >
+                刷新
+              </button>
+            </div>
+            <div
+              v-if="orders.length"
+              class="order-list"
+            >
+              <div
+                v-for="order in orders"
+                :key="order.id"
+                class="order-row"
+              >
+                <div class="order-row-heading">
+                  <strong>{{ order.orderNo }}</strong>
+                  <span class="status">{{ orderStatusLabels[order.status] }}</span>
+                </div>
+                <small>
+                  {{ formatDate(order.placedAt) }} · {{ order.currency }} {{ order.amount }}
+                  <template v-if="order.logisticsSummary"> · {{ order.logisticsSummary }}</template>
+                </small>
+                <div class="order-items">
+                  <span
+                    v-for="item in order.items"
+                    :key="item.id"
+                  >
+                    {{ item.title }} × {{ item.quantity }}
+                  </span>
+                </div>
+              </div>
+            </div>
+            <p
+              v-else
+              class="muted"
+            >
+              暂时没有可关联的订单。
+            </p>
+          </section>
 
           <section class="card ticket-list-card">
             <div class="section-title">
@@ -568,6 +642,69 @@ onBeforeUnmount(() => {
               >
                 {{ ticketStatusLabels[selectedTicket.status] }}
               </span>
+            </div>
+            <div
+              v-if="selectedTicket.order"
+              class="ticket-order-card"
+            >
+              <div class="ticket-order-heading">
+                <strong>订单 {{ selectedTicket.order.orderNo }}</strong>
+                <span class="status">{{ orderStatusLabels[selectedTicket.order.status] }}</span>
+              </div>
+              <p>
+                {{ selectedTicket.order.currency }} {{ selectedTicket.order.amount }}
+                · 下单于 {{ formatDate(selectedTicket.order.placedAt) }}
+                <template v-if="selectedTicket.order.logisticsSummary">
+                  · {{ selectedTicket.order.logisticsSummary }}
+                </template>
+              </p>
+              <p
+                v-for="item in selectedTicket.order.items"
+                :key="item.id"
+                class="ticket-order-item"
+              >
+                {{ item.title }} × {{ item.quantity }}
+              </p>
+            </div>
+            <div
+              v-if="selectedTicket.afterSales?.length"
+              class="after-sale-progress"
+            >
+              <h3>售后公开进度</h3>
+              <div
+                v-for="afterSale in selectedTicket.afterSales"
+                :key="afterSale.id"
+                class="after-sale-block"
+              >
+                <div class="after-sale-heading">
+                  <strong>{{ afterSaleTypeLabels[afterSale.type] ?? afterSale.type }}</strong>
+                  <span class="status">{{ afterSaleStatusLabels[afterSale.status] ?? afterSale.status }}</span>
+                </div>
+                <p class="muted">
+                  {{ afterSale.reason }}
+                </p>
+                <div
+                  v-for="event in afterSale.events"
+                  :key="event.id"
+                  class="after-sale-event"
+                >
+                  <small>{{ formatDate(event.createdAt, true) }}</small>
+                  <span>
+                    <template v-if="event.fromStatus || event.toStatus">
+                      {{ event.fromStatus ? (afterSaleStatusLabels[event.fromStatus] ?? event.fromStatus) : '—' }}
+                      →
+                      {{ event.toStatus ? (afterSaleStatusLabels[event.toStatus] ?? event.toStatus) : '—' }}
+                    </template>
+                    {{ event.note ? ` · ${event.note}` : '' }}
+                  </span>
+                </div>
+                <p
+                  v-if="!afterSale.events.length"
+                  class="muted"
+                >
+                  暂无公开处理进展
+                </p>
+              </div>
             </div>
             <div class="timeline">
               <article

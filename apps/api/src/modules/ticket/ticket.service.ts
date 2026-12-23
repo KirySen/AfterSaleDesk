@@ -20,10 +20,14 @@ import {
   InvalidTicketTransitionError,
   TicketStatus,
 } from './domain/ticket-status';
+import { randomUUID } from 'node:crypto';
+import { calculateSlaDueAt } from './domain/sla';
 import { AssignTicketDto } from './dto/assign-ticket.dto';
 import { ChangeTicketStatusDto } from './dto/change-ticket-status.dto';
+import { CreateEmployeeTicketDto } from './dto/create-employee-ticket.dto';
 import { CreateTicketMessageDto } from './dto/create-ticket-message.dto';
 import { ListTicketsDto } from './dto/list-tickets.dto';
+import { SetTicketOrderDto } from './dto/set-ticket-order.dto';
 
 export interface TicketActor {
   id: string;
@@ -35,7 +39,9 @@ const ticketDetails = {
   customer: {
     select: { id: true, name: true, phone: true },
   },
-  order: true,
+  order: {
+    include: { items: { orderBy: { id: Prisma.SortOrder.asc } } },
+  },
   assignee: {
     select: { id: true, email: true, role: true },
   },
@@ -54,6 +60,14 @@ const ticketDetails = {
       createdAt: true,
     },
     orderBy: { createdAt: Prisma.SortOrder.asc },
+  },
+  afterSales: {
+    orderBy: { createdAt: Prisma.SortOrder.desc },
+    include: {
+      order: { select: { id: true, orderNo: true, status: true } },
+      assignee: { select: { id: true, email: true } },
+      events: { orderBy: { createdAt: Prisma.SortOrder.asc } },
+    },
   },
 } satisfies Prisma.TicketInclude;
 
@@ -125,6 +139,150 @@ export class TicketService {
       throw new NotFoundException('Ticket not found');
     }
     return ticket;
+  }
+
+  async create(actor: TicketActor, input: CreateEmployeeTicketDto) {
+    const subject = input.subject.trim();
+    const description = input.description.trim();
+    if (!subject || !description) {
+      throw new BadRequestException('Subject and description are required');
+    }
+    let customerId = input.customerId ?? null;
+    const orderId = input.orderId ?? null;
+    if (orderId) {
+      const order = await this.prisma.order.findFirst({
+        where: { id: orderId, tenantId: actor.tenantId },
+        select: { id: true, customerId: true },
+      });
+      if (!order) {
+        throw new BadRequestException('Order not found in this tenant');
+      }
+      if (order.customerId && customerId && order.customerId !== customerId) {
+        throw new BadRequestException(
+          'Order does not belong to the specified customer',
+        );
+      }
+      customerId = customerId ?? order.customerId;
+      if (!customerId) {
+        throw new BadRequestException(
+          'Order is not linked to a customer account; provide customerId',
+        );
+      }
+    } else if (customerId) {
+      const customer = await this.prisma.customer.findFirst({
+        where: { id: customerId, tenantId: actor.tenantId },
+        select: { id: true },
+      });
+      if (!customer) {
+        throw new BadRequestException('Customer not found in this tenant');
+      }
+    } else {
+      throw new BadRequestException('customerId or orderId is required');
+    }
+    if (orderId && input.customerId) {
+      const customer = await this.prisma.customer.findFirst({
+        where: { id: customerId, tenantId: actor.tenantId },
+        select: { id: true },
+      });
+      if (!customer) {
+        throw new BadRequestException('Customer not found in this tenant');
+      }
+    }
+
+    const priority = input.priority ?? 'NORMAL';
+    const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const ticketNo = `AS-${datePart}-${randomUUID().slice(0, 8).toUpperCase()}`;
+    const createdAt = new Date();
+    const slaDueAt = calculateSlaDueAt(priority, createdAt);
+    const createdTicket = await this.prisma.$transaction(async (tx) => {
+      const ticket = await tx.ticket.create({
+        data: {
+          tenantId: actor.tenantId,
+          ticketNo,
+          subject,
+          customerId: customerId as string,
+          orderId,
+          priority,
+          createdAt,
+          slaDueAt,
+          messages: {
+            create: {
+              senderType: 'USER',
+              senderId: actor.id,
+              content: description,
+              isInternal: false,
+            },
+          },
+        },
+        include: ticketDetails,
+      });
+      await this.writeAudit(tx, actor, 'TICKET_CREATED', ticket.id, {
+        customerId: customerId as string,
+        orderId,
+        createdByStaff: true,
+      });
+      return ticket;
+    });
+    await this.slaQueue?.scheduleTicketCheck(
+      actor.tenantId,
+      createdTicket.id,
+      slaDueAt,
+      createdTicket.version,
+    );
+    return createdTicket;
+  }
+
+  async setOrder(
+    actor: TicketActor,
+    ticketId: string,
+    input: SetTicketOrderDto,
+  ) {
+    const ticket = await this.findForMutation(actor, ticketId);
+    this.assertActorCanManage(ticket, actor);
+    if (ticket.status === PrismaTicketStatus.CLOSED) {
+      throw new ConflictException('Closed tickets cannot change order link');
+    }
+    const orderId = input.orderId ?? null;
+    if (orderId) {
+      const order = await this.prisma.order.findFirst({
+        where: { id: orderId, tenantId: actor.tenantId },
+        select: { id: true, customerId: true },
+      });
+      if (!order) {
+        throw new BadRequestException('Order not found in this tenant');
+      }
+      if (order.customerId !== ticket.customerId) {
+        throw new BadRequestException(
+          'Order does not belong to the ticket customer',
+        );
+      }
+    }
+    const updatedTicket = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.ticket.updateMany({
+        where: {
+          id: ticket.id,
+          tenantId: actor.tenantId,
+          status: ticket.status,
+          version: ticket.version,
+        },
+        data: { orderId, version: { increment: 1 } },
+      });
+      if (updated.count !== 1) {
+        throw new ConflictException('Ticket changed; reload and retry');
+      }
+      await this.writeAudit(
+        tx,
+        actor,
+        orderId ? 'TICKET_ORDER_LINKED' : 'TICKET_ORDER_UNLINKED',
+        ticket.id,
+        { fromOrderId: ticket.orderId, toOrderId: orderId },
+      );
+      return tx.ticket.findFirst({
+        where: { id: ticket.id, tenantId: actor.tenantId },
+        include: ticketDetails,
+      });
+    });
+    return updatedTicket;
   }
 
   async timeline(actor: TicketActor, ticketId: string) {
@@ -438,6 +596,8 @@ export class TicketService {
         status: true,
         version: true,
         assigneeId: true,
+        customerId: true,
+        orderId: true,
         firstResponseAt: true,
         resolvedAt: true,
         slaDueAt: true,

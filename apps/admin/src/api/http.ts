@@ -175,6 +175,7 @@ export interface Ticket {
   ticketNo: string;
   subject: string;
   customerId: string;
+  orderId: string | null;
   assigneeId: string | null;
   priority: 'LOW' | 'NORMAL' | 'HIGH' | 'URGENT';
   status:
@@ -200,12 +201,8 @@ export interface Ticket {
     isInternal: boolean;
     createdAt: string;
   }[];
-  order: {
-    id: string;
-    orderNo: string;
-    amount: string | number;
-    status: string;
-  } | null;
+  order: Order | null;
+  afterSales?: AfterSale[];
   messages?: TicketMessage[];
 }
 
@@ -238,3 +235,228 @@ export type TimelineEvent =
       metadata: Record<string, unknown> | null;
       createdAt: string;
     };
+
+
+export type OrderStatus =
+  | 'PENDING_PAYMENT'
+  | 'PAID'
+  | 'SHIPPED'
+  | 'FULFILLED'
+  | 'COMPLETED'
+  | 'CANCELLED'
+  | 'REFUNDED';
+
+export interface OrderItem {
+  id: string;
+  sku: string | null;
+  title: string;
+  quantity: number;
+  unitAmount: string | number;
+}
+
+export interface Order {
+  id: string;
+  tenantId: string;
+  orderNo: string;
+  customerId: string | null;
+  customerName: string | null;
+  customerPhone: string | null;
+  amount: string | number;
+  currency: string;
+  status: OrderStatus;
+  source: string;
+  externalOrderId: string | null;
+  logisticsSummary: string | null;
+  placedAt: string;
+  lastSyncedAt: string | null;
+  createdAt: string;
+  updatedAt?: string;
+  customer?: { id: string; name: string; phone: string | null } | null;
+  items?: OrderItem[];
+  tickets?: {
+    id: string;
+    ticketNo: string;
+    subject: string;
+    status: string;
+    priority?: string;
+    createdAt: string;
+    assignee?: { id: string; email: string } | null;
+  }[];
+  afterSales?: {
+    id: string;
+    ticketId: string;
+    type: string;
+    status: string;
+    reason?: string;
+    externalRef?: string | null;
+    createdAt: string;
+    updatedAt?: string;
+    assignee?: { id: string; email: string } | null;
+  }[];
+  _count?: { tickets: number; afterSales: number };
+  pagination?: Page<Order>['pagination'];
+}
+
+export type AfterSaleType = 'RETURN' | 'REFUND' | 'EXCHANGE' | 'RESEND' | 'OTHER';
+export type AfterSaleStatus =
+  | 'PENDING_REVIEW'
+  | 'PROCESSING'
+  | 'WAITING_EXTERNAL'
+  | 'COMPLETED'
+  | 'REJECTED';
+
+export interface AfterSaleEvent {
+  id: string;
+  actorId: string;
+  actorType: string;
+  actorRole: string | null;
+  fromStatus: AfterSaleStatus | null;
+  toStatus: AfterSaleStatus | null;
+  note: string | null;
+  isInternal: boolean;
+  createdAt: string;
+}
+
+export interface AfterSale {
+  id: string;
+  tenantId: string;
+  ticketId: string;
+  orderId: string | null;
+  type: AfterSaleType;
+  status: AfterSaleStatus;
+  reason: string;
+  assigneeId: string | null;
+  externalRef: string | null;
+  createdById: string;
+  createdAt: string;
+  updatedAt: string;
+  order?: { id: string; orderNo: string; status: string } | null;
+  ticket?: { id: string; ticketNo: string; subject: string } | null;
+  assignee?: { id: string; email: string } | null;
+  events?: AfterSaleEvent[];
+}
+
+export interface CustomerSummary {
+  id: string;
+  name: string;
+  phone: string | null;
+  status: string;
+  createdAt: string;
+  _count: { orders: number; tickets: number; followUps: number };
+}
+
+export interface CustomerNote {
+  id: string;
+  customerId: string;
+  authorId: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface CustomerDetail {
+  id: string;
+  name: string;
+  phone: string | null;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+  stats: {
+    orderCount: number;
+    ticketCount: number;
+    afterSaleCount: number;
+    totalOrderAmount: string | number | null;
+    lastOrderAt: string | null;
+  };
+  orders: Array<
+    Pick<
+      Order,
+      | 'id'
+      | 'orderNo'
+      | 'status'
+      | 'amount'
+      | 'currency'
+      | 'placedAt'
+      | 'source'
+      | 'logisticsSummary'
+    > & { items: OrderItem[] }
+  >;
+  tickets: Array<{
+    id: string;
+    ticketNo: string;
+    subject: string;
+    status: string;
+    priority: string;
+    createdAt: string;
+    resolvedAt: string | null;
+    assignee: { id: string; email: string } | null;
+    order: { id: string; orderNo: string } | null;
+  }>;
+  afterSales: Array<{
+    id: string;
+    ticketId: string;
+    type: string;
+    status: string;
+    reason: string;
+    externalRef: string | null;
+    createdAt: string;
+    updatedAt: string;
+    order: { id: string; orderNo: string } | null;
+    assignee: { id: string; email: string } | null;
+    ticket: { id: string; ticketNo: string };
+  }>;
+  notes: CustomerNote[];
+  followUps: FollowUpTask[];
+}
+
+export interface FollowUpTask {
+  id: string;
+  tenantId: string;
+  customerId: string;
+  ticketId: string | null;
+  orderId: string | null;
+  title: string;
+  note: string | null;
+  assigneeId: string;
+  dueAt: string;
+  status: 'PENDING' | 'COMPLETED' | 'CANCELLED';
+  result: string | null;
+  completedAt: string | null;
+  createdById: string;
+  createdAt: string;
+  updatedAt: string;
+  customer?: { id: string; name: string; phone: string | null };
+  ticket?: { id: string; ticketNo: string; subject: string } | null;
+  order?: { id: string; orderNo: string; status: string } | null;
+  assignee?: { id: string; email: string; role?: string };
+}
+
+export interface ErpConnection {
+  id: string;
+  tenantId: string;
+  name: string;
+  provider: 'MOCK' | 'HTTP';
+  baseUrl: string | null;
+  config: Record<string, unknown> | null;
+  enabled: boolean;
+  lastSyncAt: string | null;
+  lastSyncStatus: string | null;
+  lastSyncError: string | null;
+  createdAt: string;
+  updatedAt: string;
+  hasCredential: boolean;
+}
+
+export interface ErpSyncRun {
+  id: string;
+  tenantId: string;
+  connectionId: string;
+  trigger: string;
+  status: 'RUNNING' | 'SUCCEEDED' | 'PARTIAL' | 'FAILED';
+  fetchedCount: number;
+  createdCount: number;
+  updatedCount: number;
+  failedCount: number;
+  errorSummary: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
