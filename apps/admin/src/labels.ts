@@ -1,4 +1,5 @@
 export const orderStatusLabels: Record<string, string> = {
+  PENDING_CONFIRMATION: '待客服确认',
   PENDING_PAYMENT: '待付款',
   PAID: '已付款',
   SHIPPED: '已发货',

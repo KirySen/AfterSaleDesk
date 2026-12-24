@@ -33,7 +33,14 @@ export const ALLOWED_IMAGE_TYPES = new Set([
   'application/pdf',
 ]);
 
-export function getImageUploadOptions() {
+export function getImageUploadOptions(options: {
+  maxFiles?: number;
+  imageOnly?: boolean;
+} = {}) {
+  const maxFiles = options.maxFiles ?? 1;
+  const allowedTypes = options.imageOnly
+    ? new Set(['image/jpeg', 'image/png', 'image/webp'])
+    : ALLOWED_IMAGE_TYPES;
   const uploadDirectory = resolve(
     process.cwd(),
     process.env.UPLOAD_DIR ?? 'uploads',
@@ -55,13 +62,13 @@ export function getImageUploadOptions() {
         callback(null, `${randomUUID()}${extension}`);
       },
     }),
-    limits: { fileSize: MAX_IMAGE_BYTES, files: 1 },
+    limits: { fileSize: MAX_IMAGE_BYTES, files: maxFiles },
     fileFilter: (
       _request: unknown,
       file: Express.Multer.File,
       callback: (error: Error | null, acceptFile: boolean) => void,
     ) => {
-      if (!ALLOWED_IMAGE_TYPES.has(file.mimetype)) {
+      if (!allowedTypes.has(file.mimetype)) {
         callback(
           new BadRequestException(
             'Only JPEG, PNG, WebP images and PDF files are allowed',

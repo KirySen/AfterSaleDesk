@@ -238,6 +238,7 @@ export type TimelineEvent =
 
 
 export type OrderStatus =
+  | 'PENDING_CONFIRMATION'
   | 'PENDING_PAYMENT'
   | 'PAID'
   | 'SHIPPED'
@@ -254,6 +255,20 @@ export interface OrderItem {
   unitAmount: string | number;
 }
 
+export interface OrderPayment {
+  id: string;
+  orderId: string;
+  provider: string;
+  status: 'PENDING' | 'PAID' | 'FAILED' | 'CANCELLED' | 'REFUNDED';
+  amount: string | number;
+  currency: string;
+  failureReason?: string | null;
+  paidAt?: string | null;
+  refundedAt?: string | null;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface Order {
   id: string;
   tenantId: string;
@@ -262,11 +277,22 @@ export interface Order {
   customerName: string | null;
   customerPhone: string | null;
   amount: string | number;
+  subtotalAmount?: string | number;
+  shippingFee?: string | number;
   currency: string;
   status: OrderStatus;
   source: string;
   externalOrderId: string | null;
   logisticsSummary: string | null;
+  shippingName?: string | null;
+  shippingPhone?: string | null;
+  shippingAddress?: string | null;
+  shippingCarrier?: string | null;
+  shippingTrackingNo?: string | null;
+  shippingPhotoKeys?: string[];
+  shippedAt?: string | null;
+  completedAt?: string | null;
+  payments?: OrderPayment[];
   placedAt: string;
   lastSyncedAt: string | null;
   createdAt: string;
@@ -469,6 +495,7 @@ export type ProductAvailability =
 
 export interface StorefrontOnlineSalesState {
   enabled: boolean;
+  checkoutAvailable: boolean;
   reason: string;
 }
 
@@ -484,6 +511,10 @@ export interface StorefrontSettings {
   onlineSalesEnabled: boolean;
   onlineSalesApprovalRef: string | null;
   onlineSalesMarket: string | null;
+  learningMode?: boolean;
+  shippingFee: string | number;
+  freeShippingThreshold: string | number | null;
+  shippingNotice: string;
   onlineSales: StorefrontOnlineSalesState;
   updatedAt: string;
 }
@@ -516,6 +547,7 @@ export interface StorefrontProductRecord {
   referencePrice: string | number | null;
   currency: string;
   availability: ProductAvailability;
+  onlineSaleEligible: boolean;
   imageUrl: string | null;
   gallery: string[];
   tags: string[];

@@ -86,6 +86,14 @@ export class CreateProductDto {
   @IsEnum(ProductAvailability)
   availability?: ProductAvailability;
 
+  @ApiPropertyOptional({
+    default: false,
+    description: '显式标记为非烟草且获准线上销售的商品',
+  })
+  @IsOptional()
+  @IsBoolean()
+  onlineSaleEligible?: boolean;
+
   @ApiPropertyOptional({ maxLength: 500, nullable: true })
   @IsOptional()
   @IsString()
@@ -195,6 +203,13 @@ export class UpdateProductDto {
   @IsOptional()
   @IsEnum(ProductAvailability)
   availability?: ProductAvailability;
+
+  @ApiPropertyOptional({
+    description: '仅对确认属于非烟草且获准线上销售的商品启用',
+  })
+  @IsOptional()
+  @IsBoolean()
+  onlineSaleEligible?: boolean;
 
   @ApiPropertyOptional({ maxLength: 500, nullable: true })
   @IsOptional()

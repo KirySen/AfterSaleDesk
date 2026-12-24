@@ -142,11 +142,17 @@ async function seedStorefront(tenantId: string) {
       heroBadge: '自有品牌 · 手作精选',
       heroTitle: '把喜欢的风味，留给慢下来的时刻。',
       heroSubtitle:
-        '浏览商品资料、了解规格与参考价，需要协助时随时联系人工客服。',
+        '浏览商品资料、加入购物车下单，需要协助时随时联系人工客服。',
       serviceNotice:
-        '当前为商品展示模式，不提供在线下单、支付或配送承诺。',
+        '支持在线下单、模拟支付与配送；商品资料与价格以结算页为准。',
       serviceHours: '每日 09:00 - 21:00',
-      onlineSalesEnabled: false,
+      onlineSalesEnabled: true,
+      onlineSalesApprovalRef: 'DEMO-SANDBOX-2026',
+      onlineSalesMarket: '本地演示环境',
+      shippingFee: 12,
+      freeShippingThreshold: 199,
+      shippingNotice:
+        '下单后 48 小时内发货，发货后可在订单详情查看物流单号。',
     },
     update: {},
   });
@@ -215,7 +221,7 @@ async function seedStorefront(tenantId: string) {
       name: '山岚 · 松风调配丝',
       subtitle: '带一点木质气息的日常调配',
       description:
-        '自有调配展示款，风味层次偏木质与烘烤感。当前仅展示商品资料，不提供在线下单或配送。',
+        '自有调配款，风味层次偏木质与烘烤感，支持加入购物车在线购买。',
       brand: '山岚手作',
       origin: '云南',
       spec: '40g / 袋',
@@ -295,7 +301,7 @@ async function seedStorefront(tenantId: string) {
       name: '山岚 · 随身收纳盒',
       subtitle: '轻量收纳，出门携带更方便',
       description:
-        '自有品牌配件展示，轻量硬壳收纳设计。仅展示外观与规格，不提供在线下单。',
+        '自有品牌配件，轻量硬壳收纳设计，支持加入购物车在线购买与配送。',
       brand: '山岚手作',
       origin: '浙江',
       spec: '单只装',
@@ -368,7 +374,7 @@ async function seedStorefront(tenantId: string) {
     {
       title: '商品展示说明',
       content:
-        '本页面为品牌商品资料展示，当前不提供在线下单、支付或配送服务。需要了解商品或申请售后，请前往“服务”联系人工客服。',
+        '本页面支持商品资料查看、加入购物车下单、模拟支付与配送查询。需要帮助或申请售后，请前往“服务”联系人工客服。',
       sortOrder: 1,
     },
     {

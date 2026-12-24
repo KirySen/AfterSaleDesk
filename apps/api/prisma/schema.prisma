@@ -60,6 +60,7 @@ enum MessageSenderType {
 }
 
 enum OrderStatus {
+  PENDING_CONFIRMATION
   PENDING_PAYMENT
   PAID
   SHIPPED
@@ -103,6 +104,19 @@ enum ProductAvailability {
   INQUIRY
 }
 
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentProvider {
+  MOCK
+  ALIPAY
+}
+
 model Tenant {
   id        String       @id @default(cuid())
   name      String
@@ -111,18 +125,21 @@ model Tenant {
   createdAt DateTime     @default(now())
   updatedAt DateTime     @updatedAt
 
-  users             User[]
-  customers         Customer[]
-  orders            Order[]
-  tickets           Ticket[]
-  auditLogs         AuditLog[]
-  attachments       Attachment[]
-  knowledgeArticles KnowledgeArticle[]
-  erpConnections    ErpConnection[]
-  storefrontSetting StorefrontSetting?
-  productCategories ProductCategory[]
-  products          Product[]
-  announcements     StorefrontAnnouncement[]
+  users              User[]
+  customers          Customer[]
+  orders             Order[]
+  tickets            Ticket[]
+  auditLogs          AuditLog[]
+  attachments        Attachment[]
+  knowledgeArticles  KnowledgeArticle[]
+  erpConnections     ErpConnection[]
+  storefrontSetting  StorefrontSetting?
+  productCategories  ProductCategory[]
+  products           Product[]
+  announcements      StorefrontAnnouncement[]
+  emailVerifications CustomerEmailVerification[]
+  cartItems          CartItem[]
+  payments           Payment[]
 }
 
 model User {
@@ -161,14 +178,16 @@ model RefreshToken {
 }
 
 model Customer {
-  id           String         @id @default(cuid())
-  tenantId     String
-  name         String
-  phone        String?
-  passwordHash String?
-  status       CustomerStatus @default(ACTIVE)
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
+  id              String         @id @default(cuid())
+  tenantId        String
+  name            String
+  phone           String?
+  email           String?
+  emailVerifiedAt DateTime?
+  passwordHash    String?
+  status          CustomerStatus @default(ACTIVE)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
 
   tenant        Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   orders        Order[]
@@ -176,10 +195,34 @@ model Customer {
   refreshTokens CustomerRefreshToken[]
   notes         CustomerNote[]
   followUps     FollowUpTask[]
+  cartItems     CartItem[]
+  payments      Payment[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, phone])
+  @@unique([tenantId, email])
   @@index([tenantId, status])
+}
+
+model CustomerEmailVerification {
+  id            String    @id @default(cuid())
+  tenantId      String
+  email         String
+  purpose       String    @default("REGISTER")
+  codeHash      String
+  expiresAt     DateTime
+  attempts      Int       @default(0)
+  maxAttempts   Int       @default(5)
+  lastSentAt    DateTime  @default(now())
+  consumedAt    DateTime?
+  invalidatedAt DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, email, purpose, createdAt])
+  @@index([tenantId, expiresAt])
 }
 
 model CustomerRefreshToken {
@@ -197,22 +240,32 @@ model CustomerRefreshToken {
 }
 
 model Order {
-  id               String      @id @default(cuid())
-  tenantId         String
-  orderNo          String
-  customerId       String?
-  customerName     String?
-  customerPhone    String?
-  amount           Decimal     @db.Decimal(12, 2)
-  currency         String      @default("CNY")
-  status           OrderStatus @default(PAID)
-  source           String      @default("MANUAL")
-  externalOrderId  String?
-  logisticsSummary String?
-  placedAt         DateTime    @default(now())
-  lastSyncedAt     DateTime?
-  createdAt        DateTime    @default(now())
-  updatedAt        DateTime    @updatedAt
+  id                 String      @id @default(cuid())
+  tenantId           String
+  orderNo            String
+  customerId         String?
+  customerName       String?
+  customerPhone      String?
+  amount             Decimal     @db.Decimal(12, 2)
+  subtotalAmount     Decimal     @default(0) @db.Decimal(12, 2)
+  shippingFee        Decimal     @default(0) @db.Decimal(12, 2)
+  currency           String      @default("CNY")
+  status             OrderStatus @default(PAID)
+  source             String      @default("MANUAL")
+  externalOrderId    String?
+  logisticsSummary   String?
+  shippingName       String?
+  shippingPhone      String?
+  shippingAddress    String?
+  shippingCarrier    String?
+  shippingTrackingNo String?
+  shippingPhotoKeys  String[]    @default([])
+  shippedAt          DateTime?
+  completedAt        DateTime?
+  placedAt           DateTime    @default(now())
+  lastSyncedAt       DateTime?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
 
   tenant     Tenant             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   customer   Customer?          @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
@@ -220,6 +273,7 @@ model Order {
   tickets    Ticket[]
   afterSales AfterSaleRequest[]
   followUps  FollowUpTask[]
+  payments   Payment[]
 
   @@unique([tenantId, orderNo])
   @@unique([tenantId, source, externalOrderId])
@@ -331,6 +385,7 @@ model OrderItem {
   id         String  @id @default(cuid())
   tenantId   String
   orderId    String
+  productId  String?
   sku        String?
   title      String
   quantity   Int     @default(1)
@@ -482,6 +537,9 @@ model StorefrontSetting {
   onlineSalesEnabled     Boolean  @default(false)
   onlineSalesApprovalRef String?
   onlineSalesMarket      String?
+  shippingFee            Decimal  @default(12.00) @db.Decimal(12, 2)
+  freeShippingThreshold  Decimal? @default(199.00) @db.Decimal(12, 2)
+  shippingNotice         String   @default("下单后 48 小时内发货，发货后可在订单详情查看物流单号。")
   createdAt              DateTime @default(now())
   updatedAt              DateTime @updatedAt
 
@@ -521,7 +579,8 @@ model Product {
   spec           String?
   referencePrice Decimal?            @db.Decimal(12, 2)
   currency       String              @default("CNY")
-  availability   ProductAvailability @default(IN_STOCK)
+  availability       ProductAvailability @default(IN_STOCK)
+  onlineSaleEligible Boolean             @default(false)
   imageUrl       String?
   gallery        Json?
   tags           Json?
@@ -531,14 +590,56 @@ model Product {
   createdAt      DateTime            @default(now())
   updatedAt      DateTime            @updatedAt
 
-  tenant   Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  category ProductCategory @relation(fields: [tenantId, categoryId], references: [tenantId, id], onDelete: Restrict)
+  tenant    Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  category  ProductCategory @relation(fields: [tenantId, categoryId], references: [tenantId, id], onDelete: Restrict)
+  cartItems CartItem[]
 
   @@unique([tenantId, slug])
   @@unique([tenantId, id])
   @@index([tenantId, isActive, sortOrder])
   @@index([tenantId, categoryId, isActive])
   @@index([tenantId, isFeatured, isActive])
+}
+
+model CartItem {
+  id         String   @id @default(cuid())
+  tenantId   String
+  customerId String
+  productId  String
+  quantity   Int      @default(1)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  customer Customer @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Cascade)
+  product  Product  @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, customerId, productId])
+  @@index([tenantId, customerId])
+}
+
+model Payment {
+  id                String          @id @default(cuid())
+  tenantId          String
+  orderId           String
+  customerId        String
+  provider          PaymentProvider @default(MOCK)
+  status            PaymentStatus   @default(PENDING)
+  amount            Decimal         @db.Decimal(12, 2)
+  currency          String          @default("CNY")
+  providerPaymentId String?
+  failureReason     String?
+  paidAt            DateTime?
+  refundedAt        DateTime?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  order    Order    @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Cascade)
+  customer Customer @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, orderId])
+  @@index([tenantId, customerId, createdAt])
 }
 
 model StorefrontAnnouncement {

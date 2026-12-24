@@ -555,7 +555,7 @@ onBeforeUnmount(() => {
           <h1>{{ ticket.subject }}</h1>
           <p>创建于 {{ new Date(ticket.createdAt).toLocaleString('zh-CN') }}</p>
         </div>
-        <div class="detail-heading-actions">
+        <div class="ticket-heading-actions">
           <el-tag
             size="large"
             effect="light"
@@ -809,7 +809,7 @@ onBeforeUnmount(() => {
                 </el-button>
               </div>
             </template>
-            <dl class="detail-facts">
+            <dl class="ticket-detail-facts">
               <dt>客户</dt>
               <dd>
                 <el-button
@@ -853,7 +853,7 @@ onBeforeUnmount(() => {
             </dl>
             <template v-if="ticket.status !== 'CLOSED' && canAct">
               <el-divider />
-              <div class="pick-row">
+              <div class="ticket-pick-row">
                 <el-select
                   v-model="selectedOrderId"
                   placeholder="选择客户名下订单"
@@ -979,7 +979,7 @@ onBeforeUnmount(() => {
               </div>
               <template v-if="canAct && nextStatuses(record.status).length">
                 <div
-                  class="pick-row"
+                  class="ticket-pick-row"
                   style="margin-top: 8px; flex-wrap: wrap"
                 >
                   <el-button
@@ -994,7 +994,7 @@ onBeforeUnmount(() => {
                   </el-button>
                 </div>
                 <div
-                  class="pick-row"
+                  class="ticket-pick-row"
                   style="margin-top: 8px"
                 >
                   <el-input
@@ -1011,7 +1011,7 @@ onBeforeUnmount(() => {
                   </el-button>
                 </div>
                 <div
-                  class="pick-row"
+                  class="ticket-pick-row"
                   style="margin-top: 8px"
                 >
                   <el-input

@@ -16,7 +16,7 @@ export class StorefrontController {
   @ApiOperation({
     summary: '获取公开品牌商城首页（公告、分类、主推商品与合规交易状态）',
   })
-  @ApiOkResponse({ description: '仅返回已上架的公开内容；交易状态默认关闭' })
+  @ApiOkResponse({ description: '仅返回已上架的公开内容与线上交易可用状态' })
   home(@Param('tenantRef') tenantRef: string) {
     return this.storefrontService.getHome(tenantRef);
   }

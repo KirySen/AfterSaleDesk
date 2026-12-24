@@ -2,9 +2,19 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
 const TOKEN_KEY = 'aftersale.customer.access-token';
 const REFRESH_KEY = 'aftersale.customer.refresh-token';
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
 export interface CustomerProfile {
   id: string;
-  tenantId: string;
   name: string;
   phone: string;
 }
@@ -16,7 +26,6 @@ export type ProductAvailability =
   | 'INQUIRY';
 
 export interface StorefrontTenant {
-  id: string;
   name: string;
   slug: string;
 }
@@ -30,11 +39,15 @@ export interface StorefrontSettings {
   heroSubtitle: string;
   serviceNotice: string;
   serviceHours: string;
+  shippingFee?: string | number;
+  freeShippingThreshold?: string | number | null;
+  shippingNotice?: string;
 }
 
 export interface StorefrontOnlineSales {
   enabled: boolean;
   checkoutAvailable: boolean;
+  learningMode?: boolean;
   message: string;
 }
 
@@ -70,6 +83,7 @@ export interface StorefrontProduct {
   referencePrice: string | number | null;
   currency: string;
   availability: ProductAvailability;
+  onlineSaleEligible?: boolean;
   imageUrl: string | null;
   gallery: string[];
   tags: string[];
@@ -90,6 +104,8 @@ export interface StorefrontProductDetail extends StorefrontProduct {
 export interface StorefrontHome {
   tenant: StorefrontTenant;
   settings: StorefrontSettings;
+  paymentDriver?: 'mock' | 'alipay';
+  learningMode?: boolean;
   onlineSales: StorefrontOnlineSales;
   announcements: StorefrontAnnouncement[];
   categories: StorefrontCategory[];
@@ -125,10 +141,24 @@ export interface CustomerOrderItem {
   unitAmount: string | number;
 }
 
+export interface CustomerPayment {
+  id: string;
+  orderId: string;
+  provider: string;
+  status: 'PENDING' | 'PAID' | 'FAILED' | 'CANCELLED' | 'REFUNDED';
+  amount: string | number;
+  currency: string;
+  failureReason?: string | null;
+  paidAt?: string | null;
+  refundedAt?: string | null;
+  createdAt: string;
+}
+
 export interface CustomerOrder {
   id: string;
   orderNo: string;
   status:
+    | 'PENDING_CONFIRMATION'
     | 'PENDING_PAYMENT'
     | 'PAID'
     | 'SHIPPED'
@@ -137,9 +167,20 @@ export interface CustomerOrder {
     | 'CANCELLED'
     | 'REFUNDED';
   amount: string | number;
+  subtotalAmount?: string | number;
+  shippingFee?: string | number;
   currency: string;
+  source?: string;
   placedAt: string;
   logisticsSummary: string | null;
+  shippingName?: string | null;
+  shippingPhone?: string | null;
+  shippingAddress?: string | null;
+  shippingCarrier?: string | null;
+  shippingTrackingNo?: string | null;
+  shippedAt?: string | null;
+  completedAt?: string | null;
+  payments?: CustomerPayment[];
   items: CustomerOrderItem[];
   tickets?: Array<{
     id: string;
@@ -199,6 +240,58 @@ interface Page<T> {
   };
 }
 
+export interface StorefrontCartItem {
+  productId: string;
+  quantity: number;
+  unitAmount: string | number | null;
+  lineTotal: string | number;
+  available: boolean;
+  unavailableReason: string | null;
+  product: {
+    id: string;
+    name: string;
+    slug: string;
+    subtitle: string | null;
+    spec: string | null;
+    brand: string | null;
+    imageUrl: string | null;
+    referencePrice: string | number | null;
+    currency: string;
+    availability: ProductAvailability;
+    onlineSaleEligible?: boolean;
+    category: {
+      id: string;
+      name: string;
+      slug: string;
+      icon: string | null;
+    };
+  };
+}
+
+export interface StorefrontCart {
+  items: StorefrontCartItem[];
+  itemCount: number;
+  currency: string;
+  subtotal: string | number;
+  shippingFee: string | number;
+  total: string | number;
+  freeShippingThreshold: string | number | null;
+  freeShippingRemaining: string | number | null;
+  shippingNotice: string;
+  checkoutAvailable: boolean;
+}
+
+export interface PaymentIntentResponse {
+  payment: CustomerPayment;
+  order: CustomerOrder;
+  gateway: {
+    driver: string;
+    mode: string;
+    message: string;
+    checkoutUrl?: string;
+  };
+}
+
 export function getToken() {
   return sessionStorage.getItem(TOKEN_KEY) ?? localStorage.getItem(TOKEN_KEY);
 }
@@ -211,12 +304,14 @@ export function setSession(accessToken: string, refreshToken: string) {
   sessionStorage.setItem(TOKEN_KEY, accessToken);
   sessionStorage.setItem(REFRESH_KEY, refreshToken);
   localStorage.removeItem(TOKEN_KEY);
+  window.dispatchEvent(new Event('aftersale:customer-session'));
 }
 
 export function clearSession() {
   sessionStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem(REFRESH_KEY);
   localStorage.removeItem(TOKEN_KEY);
+  window.dispatchEvent(new Event('aftersale:customer-session'));
 }
 
 let refreshInFlight: Promise<boolean> | null = null;
@@ -266,13 +361,13 @@ async function request<T>(
     ...init,
     headers,
   });
-  if (
-    response.status === 401 &&
-    allowRefresh &&
-    !path.startsWith('/customer/auth/login') &&
-    !path.startsWith('/customer/auth/refresh') &&
-    !path.startsWith('/customer/auth/logout')
-  ) {
+  const isCredentialEndpoint =
+    path.startsWith('/customer/auth/login') ||
+    path.startsWith('/customer/auth/refresh') ||
+    path.startsWith('/customer/auth/logout') ||
+    path.includes('/customer/auth/email-code') ||
+    path.includes('/customer/auth/register');
+  if (response.status === 401 && allowRefresh && !isCredentialEndpoint) {
     if (await refreshAccessToken()) {
       return request<T>(path, init, false, responseType);
     }
@@ -280,11 +375,17 @@ async function request<T>(
     window.dispatchEvent(new Event('aftersale:session-expired'));
   }
   if (!response.ok) {
-    const body = await response.json().catch(() => undefined);
+    const body = (await response.json().catch(() => undefined)) as
+      | { message?: string | string[]; code?: string }
+      | undefined;
     const message = Array.isArray(body?.message)
-      ? body.message.join(', ')
+      ? body.message.join('，')
       : body?.message;
-    throw new Error(message || `请求失败 (${response.status})`);
+    throw new ApiError(
+      message || `请求失败 (${response.status})`,
+      response.status,
+      body?.code,
+    );
   }
   if (response.status === 204) return undefined as T;
   if (responseType === 'blob') return (await response.blob()) as T;
@@ -292,7 +393,7 @@ async function request<T>(
 }
 
 export const customerApi = {
-  async login(input: { tenantId: string; phone: string; password: string }) {
+  async login(input: { phone: string; password: string }) {
     return request<{
       accessToken: string;
       refreshToken: string;
@@ -305,6 +406,143 @@ export const customerApi = {
 
   profile() {
     return request<CustomerProfile>('/customer/auth/me');
+  },
+
+  cart(tenantRef: string) {
+    return request<StorefrontCart>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/cart`,
+    );
+  },
+
+  addCartItem(tenantRef: string, productId: string, quantity = 1) {
+    return request<StorefrontCart>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/cart/items`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ productId, quantity }),
+      },
+    );
+  },
+
+  updateCartItem(tenantRef: string, productId: string, quantity: number) {
+    return request<StorefrontCart>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/cart/items/${encodeURIComponent(productId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ quantity }),
+      },
+    );
+  },
+
+  removeCartItem(tenantRef: string, productId: string) {
+    return request<StorefrontCart>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/cart/items/${encodeURIComponent(productId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  clearCart(tenantRef: string) {
+    return request<StorefrontCart>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/cart`,
+      { method: 'DELETE' },
+    );
+  },
+
+  createOrder(
+    tenantRef: string,
+    input: {
+      shippingName: string;
+      shippingPhone: string;
+      shippingAddress: string;
+    },
+  ) {
+    return request<CustomerOrder>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/orders`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  createPayment(tenantRef: string, orderId: string) {
+    return request<PaymentIntentResponse>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/orders/${encodeURIComponent(orderId)}/payments`,
+      { method: 'POST' },
+    );
+  },
+
+  confirmPayment(
+    tenantRef: string,
+    orderId: string,
+    paymentId: string,
+    outcome: 'SUCCESS' | 'FAIL' = 'SUCCESS',
+  ) {
+    return request<{
+      success: boolean;
+      code?: string;
+      message?: string;
+      payment: CustomerPayment;
+      order: CustomerOrder;
+    }>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/orders/${encodeURIComponent(orderId)}/payments/${encodeURIComponent(paymentId)}/confirm`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ outcome }),
+      },
+    );
+  },
+
+  cancelOrder(tenantRef: string, orderId: string) {
+    return request<CustomerOrder>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/orders/${encodeURIComponent(orderId)}/cancel`,
+      { method: 'POST' },
+    );
+  },
+
+  confirmReceipt(tenantRef: string, orderId: string) {
+    return request<CustomerOrder>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/orders/${encodeURIComponent(orderId)}/confirm-receipt`,
+      { method: 'POST' },
+    );
+  },
+
+  sendRegistrationCode(tenantRef: string, email: string) {
+    return request<{
+      success: boolean;
+      expiresInSeconds: number;
+      resendAfterSeconds: number;
+    }>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/auth/email-code`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ email }),
+      },
+      false,
+    );
+  },
+
+  register(
+    tenantRef: string,
+    input: {
+      email: string;
+      code: string;
+      phone: string;
+      password: string;
+    },
+  ) {
+    return request<{
+      accessToken: string;
+      refreshToken: string;
+      customer: CustomerProfile;
+    }>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/auth/register`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+      false,
+    );
   },
 
   logout(refreshToken: string) {
@@ -447,6 +685,7 @@ export const ticketStatusLabels: Record<CustomerTicket['status'], string> = {
 };
 
 export const orderStatusLabels: Record<CustomerOrder['status'], string> = {
+  PENDING_CONFIRMATION: '待客服确认',
   PENDING_PAYMENT: '待付款',
   PAID: '已付款',
   SHIPPED: '已发货',

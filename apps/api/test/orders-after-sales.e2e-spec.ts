@@ -95,11 +95,13 @@ describe('orders, after-sales, CRM and follow-ups (e2e)', () => {
     otherCustomerPhone = `+1899${Date.now().toString().slice(-7)}`;
     otherTenantCustomerPhone = `+1877${Date.now().toString().slice(-7)}`;
 
-    const [passwordHash, adminHash, agentHash] = await Promise.all([
+    const [passwordHash, otherTenantPasswordHash, adminHash, agentHash] =
+      await Promise.all([
+      hash(password, 10),
+      hash('Other-tenant-password-2026', 10),
       hash(password, 10),
       hash(password, 10),
-      hash(password, 10),
-    ]);
+      ]);
     const admin = await prisma.user.create({
       data: {
         tenantId,
@@ -145,7 +147,7 @@ describe('orders, after-sales, CRM and follow-ups (e2e)', () => {
         tenantId: otherTenantId,
         name: 'E2E V1 Tenant B Customer',
         phone: customerAPhone,
-        passwordHash,
+        passwordHash: otherTenantPasswordHash,
         status: CustomerStatus.ACTIVE,
       },
     });
@@ -206,7 +208,7 @@ describe('orders, after-sales, CRM and follow-ups (e2e)', () => {
         .expect(200),
       request(app.getHttpServer())
         .post('/api/v1/customer/auth/login')
-        .send({ tenantId, phone: customerAPhone, password })
+        .send({ phone: customerAPhone, password })
         .expect(200),
     ]);
     adminToken = adminLogin.body.accessToken;

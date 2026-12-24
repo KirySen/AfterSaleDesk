@@ -7,22 +7,46 @@ import {
 import ProductVisual from './ProductVisual.vue';
 import ProductCard from './ProductCard.vue';
 
-const props = defineProps<{
-  product: StorefrontProductDetail;
-  favorite: boolean;
-  serviceNotice: string;
-  onlineSalesMessage: string;
-  favorites: string[];
-}>();
+const props = withDefaults(
+  defineProps<{
+    product: StorefrontProductDetail;
+    favorite: boolean;
+    serviceNotice: string;
+    onlineSalesMessage: string;
+    favorites: string[];
+    checkoutAvailable?: boolean;
+    learningMode?: boolean;
+    shippingNotice?: string;
+    adding?: boolean;
+  }>(),
+  {
+    checkoutAvailable: false,
+    learningMode: false,
+    shippingNotice: '',
+    adding: false,
+  },
+);
 
 const emit = defineEmits<{
   (event: 'close'): void;
   (event: 'favorite'): void;
   (event: 'consult'): void;
+  (event: 'add-to-cart'): void;
   (event: 'view', product: StorefrontProductDetail['related'][number]): void;
   (event: 'favorite-related', slug: string): void;
   (event: 'consult-related', product: StorefrontProductDetail['related'][number]): void;
 }>();
+
+const purchasable = computed(
+  () =>
+    Boolean(props.product.id) &&
+    props.product.referencePrice !== null &&
+    props.product.referencePrice !== undefined &&
+    props.product.referencePrice !== '' &&
+    (props.product.onlineSaleEligible === true || props.learningMode) &&
+    props.product.availability !== 'SOLD_OUT' &&
+    props.product.availability !== 'INQUIRY',
+);
 
 const gallery = computed(() => {
   const urls = [
@@ -111,10 +135,18 @@ const priceText = computed(() => {
           </p>
           <div class="detail-price-row">
             <div>
-              <small>参考展示价</small>
+              <small>{{ checkoutAvailable && product.onlineSaleEligible ? '线上售价' : '参考展示价' }}</small>
               <strong>{{ priceText }}</strong>
             </div>
-            <span class="compliance-pill">仅展示 · 不下单</span>
+            <span class="compliance-pill">
+              {{
+                checkoutAvailable && (product.onlineSaleEligible || learningMode)
+                  ? learningMode
+                    ? '学习模式 · 模拟购买'
+                    : '可线上购买'
+                  : '展示咨询 · 暂不可下单'
+              }}
+            </span>
           </div>
         </section>
 
@@ -150,7 +182,10 @@ const priceText = computed(() => {
         </section>
 
         <section class="detail-compliance">
-          <strong>展示与合规说明</strong>
+          <strong>交易与配送说明</strong>
+          <p v-if="shippingNotice">
+            {{ shippingNotice }}
+          </p>
           <p>{{ serviceNotice }}</p>
           <p>{{ onlineSalesMessage }}</p>
         </section>
@@ -169,6 +204,7 @@ const priceText = computed(() => {
               :key="item.slug"
               :product="item"
               :favorite="favorites.includes(item.slug)"
+              :learning-mode="learningMode"
               @view="emit('view', item)"
               @favorite="emit('favorite-related', item.slug)"
               @consult="emit('consult-related', item)"
@@ -177,13 +213,31 @@ const priceText = computed(() => {
         </section>
       </div>
 
-      <footer class="sheet-footer">
+      <footer class="sheet-footer sheet-footer-actions">
+        <template v-if="checkoutAvailable && purchasable">
+          <button
+            type="button"
+            class="button primary"
+            :disabled="adding"
+            @click="emit('add-to-cart')"
+          >
+            {{ adding ? '加入中…' : '加入购物车' }}
+          </button>
+          <button
+            type="button"
+            class="button secondary"
+            @click="emit('consult')"
+          >
+            咨询客服
+          </button>
+        </template>
         <button
+          v-else
           type="button"
           class="button primary full"
           @click="emit('consult')"
         >
-          咨询人工客服
+          {{ checkoutAvailable ? '暂不可在线购买，咨询人工客服' : '咨询人工客服' }}
         </button>
       </footer>
     </div>

@@ -1,7 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import {
+  customerApi,
+  getToken,
+  orderStatusLabels,
   storefrontApi,
+  type CustomerOrder,
+  type StorefrontCart,
   type StorefrontHome,
   type StorefrontProduct,
   type StorefrontProductDetail,
@@ -13,7 +18,7 @@ import SupportWorkspace, {
   type SupportDraft,
 } from './components/SupportWorkspace.vue';
 
-type TabKey = 'home' | 'catalog' | 'favorites' | 'service';
+type TabKey = 'home' | 'catalog' | 'favorites' | 'cart' | 'service';
 
 const TENANT_KEY = 'aftersale.storefront.tenant';
 const FAVORITES_PREFIX = 'aftersale.storefront.favorites.';
@@ -31,7 +36,6 @@ function initialTenantRef() {
 }
 
 const tenantRef = ref(initialTenantRef());
-const tenantInput = ref(tenantRef.value);
 const home = ref<StorefrontHome | null>(null);
 const loading = ref(true);
 const loadError = ref('');
@@ -67,6 +71,30 @@ const serviceDraft = reactive<SupportDraft>({
   nonce: 0,
 });
 
+const customerLoggedIn = ref(Boolean(getToken()));
+const cart = ref<StorefrontCart | null>(null);
+const cartLoading = ref(false);
+const cartError = ref('');
+const cartItemBusy = ref<string | null>(null);
+const addingProductId = ref<string | null>(null);
+const checkoutStep = ref<'cart' | 'checkout' | 'order'>('cart');
+const checkoutSubmitting = ref(false);
+const checkoutError = ref('');
+const checkoutForm = reactive({
+  shippingName: '',
+  shippingPhone: '',
+  shippingAddress: '',
+});
+const activeOrder = ref<CustomerOrder | null>(null);
+const paymentBusy = ref(false);
+const paymentError = ref('');
+
+const checkoutAvailable = computed(() =>
+  Boolean(home.value?.onlineSales.checkoutAvailable),
+);
+const cartItems = computed(() => cart.value?.items ?? []);
+const cartCount = computed(() => Number(cart.value?.itemCount ?? 0));
+
 const brand = computed(() => {
   return (
     home.value?.settings ?? {
@@ -76,8 +104,11 @@ const brand = computed(() => {
       heroBadge: '自有品牌精选',
       heroTitle: '把喜欢的风味，留给慢下来的时刻。',
       heroSubtitle: '',
-      serviceNotice: '当前为商品展示模式，不提供在线下单、支付或配送承诺。',
+      serviceNotice: '支持在线下单与配送；商品资料与价格以结算页为准。',
       serviceHours: '每日 09:00 - 21:00',
+      shippingFee: '12.00',
+      freeShippingThreshold: '199.00',
+      shippingNotice: '下单后 48 小时内发货，发货后可在订单详情查看物流单号。',
     }
   );
 });
@@ -119,8 +150,313 @@ function formatPrice(product: Pick<
   return `${product.currency} ${formatted}`;
 }
 
+function formatCartAmount(
+  value: string | number | null | undefined,
+  currency = 'CNY',
+) {
+  if (value === null || value === undefined || value === '') return '—';
+  const numeric = Number(value);
+  const formatted = Number.isFinite(numeric)
+    ? numeric.toLocaleString('zh-CN', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })
+    : String(value);
+  return `${currency} ${formatted}`;
+}
+
+async function loadCart(silent = false) {
+  if (!customerLoggedIn.value || !checkoutAvailable.value || !getToken()) {
+    cart.value = null;
+    return;
+  }
+  cartLoading.value = true;
+  if (!silent) cartError.value = '';
+  try {
+    cart.value = await customerApi.cart(tenantRef.value);
+    cartError.value = '';
+  } catch (error) {
+    cart.value = null;
+    if (!silent) {
+      cartError.value =
+        error instanceof Error ? error.message : '购物车加载失败';
+    }
+  } finally {
+    cartLoading.value = false;
+  }
+}
+
+function syncCustomerSession() {
+  const loggedIn = Boolean(getToken());
+  customerLoggedIn.value = loggedIn;
+  if (!loggedIn) {
+    cart.value = null;
+    activeOrder.value = null;
+    checkoutStep.value = 'cart';
+    return;
+  }
+  if (checkoutAvailable.value) void loadCart(true);
+}
+
+async function addToCart(
+  product: Pick<StorefrontProduct, 'id' | 'name'>,
+  quantity = 1,
+) {
+  if (!checkoutAvailable.value) {
+    showToast('线上交易暂未开放');
+    return;
+  }
+  if (!customerLoggedIn.value || !getToken()) {
+    showToast('请先在服务页登录后加入购物车');
+    activeTab.value = 'service';
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+  if (!product.id || addingProductId.value) return;
+  addingProductId.value = product.id;
+  try {
+    cart.value = await customerApi.addCartItem(
+      tenantRef.value,
+      product.id,
+      quantity,
+    );
+    showToast(`已加入购物车：${product.name}`);
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '加入购物车失败');
+  } finally {
+    addingProductId.value = null;
+  }
+}
+
+async function updateCartQuantity(
+  item: StorefrontCart['items'][number],
+  quantity: number,
+) {
+  if (quantity < 1) {
+    await removeCartItem(item);
+    return;
+  }
+  if (quantity > 99) {
+    showToast('单件商品最多购买 99 件');
+    return;
+  }
+  if (cartItemBusy.value) return;
+  cartItemBusy.value = item.productId;
+  try {
+    cart.value = await customerApi.updateCartItem(
+      tenantRef.value,
+      item.productId,
+      quantity,
+    );
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '数量更新失败');
+  } finally {
+    cartItemBusy.value = null;
+  }
+}
+
+async function removeCartItem(item: StorefrontCart['items'][number]) {
+  if (cartItemBusy.value) return;
+  cartItemBusy.value = item.productId;
+  try {
+    cart.value = await customerApi.removeCartItem(
+      tenantRef.value,
+      item.productId,
+    );
+    showToast(`已移除：${item.product.name}`);
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '移除商品失败');
+  } finally {
+    cartItemBusy.value = null;
+  }
+}
+
+async function clearCart() {
+  if (!cartItems.value.length) return;
+  if (!window.confirm('确定清空购物车吗？')) return;
+  try {
+    cart.value = await customerApi.clearCart(tenantRef.value);
+    showToast('购物车已清空');
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '清空购物车失败');
+  }
+}
+
+function openCart() {
+  activeTab.value = 'cart';
+  void loadCart().then(() => {
+    if (activeOrder.value && !cartItems.value.length) {
+      checkoutStep.value = 'order';
+    } else if (checkoutStep.value === 'order' && cartItems.value.length) {
+      checkoutStep.value = 'cart';
+    }
+  });
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function startCheckout() {
+  if (!customerLoggedIn.value || !getToken()) {
+    showToast('请先登录后结算');
+    activeTab.value = 'service';
+    return;
+  }
+  if (!cartItems.value.length) {
+    showToast('购物车为空');
+    return;
+  }
+  if (cartItems.value.some((item) => !item.available)) {
+    showToast('购物车中有暂不可购买的商品，请先移除或调整');
+    return;
+  }
+  checkoutError.value = '';
+  checkoutStep.value = 'checkout';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function submitCheckout() {
+  if (checkoutSubmitting.value) return;
+  checkoutError.value = '';
+  if (!checkoutForm.shippingName.trim()) {
+    checkoutError.value = '请填写收货人姓名';
+    return;
+  }
+  if (!/^\+?[0-9]{7,15}$/.test(checkoutForm.shippingPhone.trim())) {
+    checkoutError.value = '请填写正确的收货手机号';
+    return;
+  }
+  if (checkoutForm.shippingAddress.trim().length < 5) {
+    checkoutError.value = '请填写完整的收货地址';
+    return;
+  }
+  checkoutSubmitting.value = true;
+  try {
+    const order = await customerApi.createOrder(tenantRef.value, {
+      shippingName: checkoutForm.shippingName.trim(),
+      shippingPhone: checkoutForm.shippingPhone.trim(),
+      shippingAddress: checkoutForm.shippingAddress.trim(),
+    });
+    activeOrder.value = order;
+    paymentError.value = '';
+    cart.value = null;
+    checkoutStep.value = 'order';
+    showToast('订单已提交，等待客服确认');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch (error) {
+    checkoutError.value =
+      error instanceof Error ? error.message : '订单提交失败';
+  } finally {
+    checkoutSubmitting.value = false;
+  }
+}
+
+async function refreshActiveOrder() {
+  if (!activeOrder.value || paymentBusy.value) return;
+  paymentBusy.value = true;
+  paymentError.value = '';
+  try {
+    activeOrder.value = await customerApi.order(activeOrder.value.id);
+    showToast(
+      activeOrder.value.status === 'PENDING_PAYMENT'
+        ? '客服已确认订单，现在可以付款'
+        : '订单状态已更新',
+    );
+  } catch (error) {
+    paymentError.value =
+      error instanceof Error ? error.message : '刷新订单状态失败';
+  } finally {
+    paymentBusy.value = false;
+  }
+}
+
+async function payOrder(order: CustomerOrder) {
+  if (paymentBusy.value) return;
+  paymentBusy.value = true;
+  paymentError.value = '';
+  try {
+    const intent = await customerApi.createPayment(tenantRef.value, order.id);
+    if (intent.gateway.driver === 'alipay') {
+      if (!intent.gateway.checkoutUrl) {
+        throw new Error('暂时无法获取支付宝收银台地址，请刷新后重试');
+      }
+      window.location.assign(intent.gateway.checkoutUrl);
+      return;
+    }
+    const result = await customerApi.confirmPayment(
+      tenantRef.value,
+      order.id,
+      intent.payment.id,
+      'SUCCESS',
+    );
+    activeOrder.value = result.order;
+    if (result.success) {
+      showToast('支付成功，订单已付款');
+    } else {
+      paymentError.value = result.message || '支付未完成，请重试';
+    }
+  } catch (error) {
+    paymentError.value =
+      error instanceof Error ? error.message : '支付失败，请重试';
+  } finally {
+    paymentBusy.value = false;
+  }
+}
+
+async function cancelActiveOrder() {
+  if (!activeOrder.value) return;
+  if (!window.confirm('确定取消这笔订单吗？')) return;
+  paymentBusy.value = true;
+  paymentError.value = '';
+  try {
+    activeOrder.value = await customerApi.cancelOrder(
+      tenantRef.value,
+      activeOrder.value.id,
+    );
+    showToast('订单已取消');
+  } catch (error) {
+    paymentError.value =
+      error instanceof Error ? error.message : '取消订单失败';
+  } finally {
+    paymentBusy.value = false;
+  }
+}
+
+function continueShopping() {
+  activeOrder.value = null;
+  checkoutStep.value = 'cart';
+  activeTab.value = 'home';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function restoreAlipayReturn() {
+  const params = new URLSearchParams(window.location.search);
+  const orderId = params.get('orderId');
+  if (
+    params.get('paymentReturn') !== '1' ||
+    !orderId ||
+    !customerLoggedIn.value
+  ) {
+    return;
+  }
+  try {
+    activeOrder.value = await customerApi.order(orderId);
+    checkoutStep.value = 'order';
+    activeTab.value = 'cart';
+    paymentError.value =
+      activeOrder.value.status === 'PAID'
+        ? ''
+        : '支付宝付款结果正在确认中，请稍后刷新订单状态。';
+    if (activeOrder.value.status === 'PAID') {
+      showToast('支付宝付款成功');
+    }
+  } catch {
+    paymentError.value =
+      '已返回商城，但暂时无法读取付款结果。请登录后在订单详情刷新状态。';
+    activeTab.value = 'service';
+  }
+}
+
 function favoritesKey() {
-  return `${FAVORITES_PREFIX}${home.value?.tenant.id ?? tenantRef.value}`;
+  return `${FAVORITES_PREFIX}${home.value?.tenant.slug ?? tenantRef.value}`;
 }
 
 function loadFavorites() {
@@ -185,11 +521,15 @@ async function loadHome() {
     const result = await storefrontApi.home(tenantRef.value);
     home.value = result;
     tenantRef.value = result.tenant.slug;
-    tenantInput.value = result.tenant.slug;
     localStorage.setItem(TENANT_KEY, result.tenant.slug);
     catalog.loaded = false;
     catalog.items = [];
     loadFavorites();
+    if (result.onlineSales.checkoutAvailable && customerLoggedIn.value) {
+      void loadCart(true);
+    } else {
+      cart.value = null;
+    }
     if (URLSearchParams && window.location.search) {
       const url = new URL(window.location.href);
       if (url.searchParams.get('tenant') !== result.tenant.slug) {
@@ -206,14 +546,6 @@ async function loadHome() {
   } finally {
     loading.value = false;
   }
-}
-
-function applyTenant() {
-  const next = tenantInput.value.trim() || DEFAULT_TENANT;
-  tenantRef.value = next;
-  localStorage.setItem(TENANT_KEY, next);
-  activeTab.value = 'home';
-  void loadHome();
 }
 
 async function loadProducts(reset: boolean) {
@@ -323,10 +655,22 @@ function openAnnouncement(index = 0) {
 watch(activeTab, (tab) => {
   if (tab === 'catalog' && !catalog.loaded) void loadProducts(true);
   if (tab === 'favorites') void loadFavoriteProducts();
+  if (tab === 'cart') void loadCart();
   if (tab === 'service') window.scrollTo({ top: 0 });
 });
 
-onMounted(loadHome);
+onMounted(() => {
+  window.addEventListener('aftersale:customer-session', syncCustomerSession);
+  void (async () => {
+    await loadHome();
+    await restoreAlipayReturn();
+  })();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('aftersale:customer-session', syncCustomerSession);
+  if (toastTimer) window.clearTimeout(toastTimer);
+});
 </script>
 
 <template>
@@ -360,7 +704,7 @@ onMounted(loadHome);
     >
       <span class="boot-mark">{{ brand.brandMark }}</span>
       <strong>正在打开 {{ brand.brandName }}…</strong>
-      <small>仅展示商品资料与人工服务入口</small>
+      <small>商品展示、在线下单与人工服务</small>
     </div>
 
     <section
@@ -371,32 +715,20 @@ onMounted(loadHome);
         BRAND STOREFRONT
       </p>
       <h1>进入品牌展示页</h1>
-      <p>
-        请输入商户标识（slug 或商户 ID）。演示环境默认使用
-        <code>demo-store</code>。
-      </p>
-      <form
-        class="tenant-form"
-        @submit.prevent="applyTenant"
+      <p>品牌展示页暂时无法连接，请稍后重试或联系人工客服。</p>
+      <p
+        v-if="loadError"
+        class="notice error"
       >
-        <label>
-          商户标识
-          <input
-            v-model.trim="tenantInput"
-            placeholder="demo-store"
-            required
-          >
-        </label>
-        <p
-          v-if="loadError"
-          class="notice error"
-        >
-          {{ loadError }}
-        </p>
-        <button class="button primary full">
-          进入展示页
-        </button>
-      </form>
+        {{ loadError }}
+      </p>
+      <button
+        type="button"
+        class="button primary"
+        @click="loadHome"
+      >
+        重新加载
+      </button>
     </section>
 
     <template v-else>
@@ -457,9 +789,20 @@ onMounted(loadHome);
           <section class="compliance-card">
             <span class="compliance-dot" />
             <div>
-              <strong>商品展示模式</strong>
+              <strong>
+                {{
+                  home.learningMode
+                    ? '个人学习模式 · 模拟付款'
+                    : checkoutAvailable
+                      ? '线上交易已开放'
+                      : '商品展示模式'
+                }}
+              </strong>
               <p>{{ home.settings.serviceNotice }}</p>
               <p>{{ home.onlineSales.message }}</p>
+              <p v-if="checkoutAvailable">
+                配送说明：{{ home.settings.shippingNotice }}
+              </p>
             </div>
           </section>
 
@@ -554,9 +897,12 @@ onMounted(loadHome);
                 <ProductCard
                   :product="product"
                   :favorite="isFavorite(product.slug)"
+                  :checkout-available="checkoutAvailable"
+                  :learning-mode="home.learningMode"
                   @view="openProduct(product.slug)"
                   @favorite="toggleFavorite(product.slug, product.name)"
                   @consult="consultProduct(product)"
+                  @add-to-cart="addToCart(product)"
                 />
               </div>
             </div>
@@ -581,9 +927,12 @@ onMounted(loadHome);
                 :key="product.slug"
                 :product="product"
                 :favorite="isFavorite(product.slug)"
+                :checkout-available="checkoutAvailable"
+                :learning-mode="home.learningMode"
                 @view="openProduct(product.slug)"
                 @favorite="toggleFavorite(product.slug, product.name)"
                 @consult="consultProduct(product)"
+                @add-to-cart="addToCart(product)"
               />
             </div>
             <div
@@ -621,7 +970,7 @@ onMounted(loadHome);
                 CATALOG
               </p>
               <h2>全部商品</h2>
-              <p>共 {{ catalog.total }} 件展示商品，价格均为参考展示价。</p>
+              <p>共 {{ catalog.total }} 件商品，{{ checkoutAvailable ? '支持加入购物车与在线下单。' : '价格均为参考展示价。' }}</p>
             </div>
             <form
               class="search-row"
@@ -684,9 +1033,12 @@ onMounted(loadHome);
                 :key="product.slug"
                 :product="product"
                 :favorite="isFavorite(product.slug)"
+                :checkout-available="checkoutAvailable"
+                :learning-mode="home.learningMode"
                 @view="openProduct(product.slug)"
                 @favorite="toggleFavorite(product.slug, product.name)"
                 @consult="consultProduct(product)"
+                @add-to-cart="addToCart(product)"
               />
             </div>
             <div
@@ -749,9 +1101,12 @@ onMounted(loadHome);
                 :key="product.slug"
                 :product="product"
                 :favorite="true"
+                :checkout-available="checkoutAvailable"
+                :learning-mode="home.learningMode"
                 @view="openProduct(product.slug)"
                 @favorite="toggleFavorite(product.slug, product.name)"
                 @consult="consultProduct(product)"
+                @add-to-cart="addToCart(product)"
               />
             </div>
             <div
@@ -772,11 +1127,410 @@ onMounted(loadHome);
           </section>
         </template>
 
+        <template v-else-if="activeTab === 'cart'">
+          <section class="cart-view">
+            <div class="view-heading">
+              <p class="eyebrow">
+                CART & CHECKOUT
+              </p>
+              <h2>购物车 <span class="count">{{ cartCount }}</span></h2>
+              <p>客服确认订单后可付款；发货与配送信息将在订单中跟踪。</p>
+            </div>
+            <div
+              v-if="!customerLoggedIn"
+              class="card cart-login-card"
+            >
+              <strong>登录后使用购物车</strong>
+              <p class="muted">
+                购物车与订单绑定当前消费者账户，登录后可在本品牌商城下单、付款并查看配送进度。
+              </p>
+              <button
+                type="button"
+                class="button primary full"
+                @click="goService"
+              >
+                去登录 / 注册
+              </button>
+            </div>
+            <template v-else>
+              <p
+                v-if="cartError"
+                class="notice error"
+                role="alert"
+              >
+                {{ cartError }}
+              </p>
+              <div
+                v-if="checkoutStep === 'order' && activeOrder"
+                class="card order-confirm-card"
+              >
+                <div class="order-confirm-heading">
+                  <div>
+                    <p class="eyebrow">
+                      ORDER {{ activeOrder.orderNo }}
+                    </p>
+                    <h3>订单已创建</h3>
+                  </div>
+                  <span class="status">{{ orderStatusLabels[activeOrder.status] ?? activeOrder.status }}</span>
+                </div>
+                <div class="order-address-box">
+                  <strong>{{ activeOrder.shippingName }} · {{ activeOrder.shippingPhone }}</strong>
+                  <p>{{ activeOrder.shippingAddress }}</p>
+                  <small v-if="activeOrder.logisticsSummary">物流：{{ activeOrder.logisticsSummary }}</small>
+                </div>
+                <div class="order-confirm-items">
+                  <div
+                    v-for="item in activeOrder.items"
+                    :key="item.id"
+                    class="order-confirm-item"
+                  >
+                    <span>{{ item.title }} × {{ item.quantity }}</span>
+                    <span>{{ formatCartAmount(item.unitAmount, activeOrder.currency) }}</span>
+                  </div>
+                </div>
+                <div class="cart-summary-lines">
+                  <div class="summary-row">
+                    <span>商品小计</span>
+                    <span>{{ formatCartAmount(activeOrder.subtotalAmount ?? activeOrder.amount, activeOrder.currency) }}</span>
+                  </div>
+                  <div class="summary-row">
+                    <span>运费</span>
+                    <span>{{ Number(activeOrder.shippingFee ?? 0) > 0 ? formatCartAmount(activeOrder.shippingFee, activeOrder.currency) : '包邮' }}</span>
+                  </div>
+                  <div class="summary-total">
+                    <span>应付总额</span>
+                    <strong>{{ formatCartAmount(activeOrder.amount, activeOrder.currency) }}</strong>
+                  </div>
+                </div>
+                <div
+                  v-if="activeOrder.status === 'PENDING_CONFIRMATION'"
+                  class="notice order-waiting-confirmation"
+                >
+                  <strong>订单已提交，等待客服确认</strong>
+                  <p>客服确认商品与配送信息后，你就可以在这里完成付款。</p>
+                  <p
+                    v-if="paymentError"
+                    class="notice error"
+                    role="alert"
+                  >
+                    {{ paymentError }}
+                  </p>
+                  <div class="order-confirmation-actions">
+                    <button
+                      type="button"
+                      class="text-button"
+                      :disabled="paymentBusy"
+                      @click="refreshActiveOrder"
+                    >
+                      {{ paymentBusy ? '正在刷新…' : '刷新订单状态' }}
+                    </button>
+                    <button
+                      type="button"
+                      class="text-button"
+                      :disabled="paymentBusy"
+                      @click="cancelActiveOrder"
+                    >
+                      取消订单
+                    </button>
+                  </div>
+                </div>
+                <div
+                  v-else-if="activeOrder.status === 'PENDING_PAYMENT'"
+                  class="payment-box"
+                >
+                  <div class="payment-heading">
+                    <strong>
+                      {{ home.paymentDriver === 'alipay' ? '支付宝付款' : '模拟支付（本地沙箱）' }}
+                    </strong>
+                    <span
+                      v-if="home.paymentDriver !== 'alipay'"
+                      class="tag"
+                    >不会真实扣款</span>
+                  </div>
+                  <p class="muted">
+                    {{
+                      home.paymentDriver === 'alipay'
+                        ? '将跳转支付宝收银台完成付款；返回后可刷新订单状态。'
+                        : '点击下方按钮模拟支付成功；失败可再次发起支付。'
+                    }}
+                  </p>
+                  <p
+                    v-if="paymentError"
+                    class="notice error"
+                    role="alert"
+                  >
+                    {{ paymentError }}
+                  </p>
+                  <button
+                    type="button"
+                    class="button primary full"
+                    :disabled="paymentBusy"
+                    @click="payOrder(activeOrder)"
+                  >
+                    {{
+                      paymentBusy
+                        ? '正在处理支付…'
+                        : home.paymentDriver === 'alipay'
+                          ? '前往支付宝付款'
+                          : '模拟支付成功'
+                    }}
+                  </button>
+                  <button
+                    type="button"
+                    class="text-button"
+                    :disabled="paymentBusy"
+                    @click="cancelActiveOrder"
+                  >
+                    取消订单
+                  </button>
+                </div>
+                <div
+                  v-else-if="activeOrder.status === 'PAID'"
+                  class="notice success"
+                >
+                  支付成功，等待商家发货。发货后可在“我的订单”查看物流单号。
+                </div>
+                <div
+                  v-else-if="activeOrder.status === 'SHIPPED'"
+                  class="notice success"
+                >
+                  订单已发货：{{ activeOrder.logisticsSummary }}
+                </div>
+                <div
+                  v-else
+                  class="notice success"
+                >
+                  当前订单状态：{{ orderStatusLabels[activeOrder.status] ?? activeOrder.status }}
+                </div>
+                <div class="order-confirm-actions">
+                  <button
+                    type="button"
+                    class="button secondary full"
+                    @click="goService"
+                  >
+                    查看我的订单
+                  </button>
+                  <button
+                    type="button"
+                    class="text-button"
+                    @click="continueShopping"
+                  >
+                    继续逛逛
+                  </button>
+                </div>
+              </div>
+
+              <template v-else-if="cartLoading && !cart">
+                <div class="list-loading">
+                  正在加载购物车…
+                </div>
+              </template>
+
+              <template v-else-if="cartItems.length && checkoutStep === 'checkout'">
+                <form
+                  class="card checkout-card"
+                  @submit.prevent="submitCheckout"
+                >
+                  <div class="section-title">
+                    <div>
+                      <p class="eyebrow">
+                        CHECKOUT
+                      </p>
+                      <h2>填写收货信息</h2>
+                    </div>
+                    <span class="step-number">01</span>
+                  </div>
+                  <label>
+                    收货人
+                    <input
+                      v-model.trim="checkoutForm.shippingName"
+                      required
+                      maxlength="60"
+                      autocomplete="name"
+                      placeholder="收货人姓名"
+                    >
+                  </label>
+                  <label>
+                    手机号
+                    <input
+                      v-model.trim="checkoutForm.shippingPhone"
+                      type="tel"
+                      inputmode="tel"
+                      required
+                      maxlength="20"
+                      autocomplete="tel"
+                      placeholder="用于配送联系的手机号"
+                    >
+                  </label>
+                  <label>
+                    详细收货地址
+                    <textarea
+                      v-model.trim="checkoutForm.shippingAddress"
+                      required
+                      rows="3"
+                      maxlength="300"
+                      autocomplete="street-address"
+                      placeholder="省市区、街道、门牌号"
+                    />
+                  </label>
+                  <div class="cart-summary-lines">
+                    <div class="summary-row">
+                      <span>商品小计（{{ cartCount }} 件）</span>
+                      <span>{{ formatCartAmount(cart?.subtotal, cart?.currency) }}</span>
+                    </div>
+                    <div class="summary-row">
+                      <span>运费</span>
+                      <span>{{ Number(cart?.shippingFee ?? 0) > 0 ? formatCartAmount(cart?.shippingFee, cart?.currency) : '包邮' }}</span>
+                    </div>
+                    <div class="summary-total">
+                      <span>应付总额</span>
+                      <strong>{{ formatCartAmount(cart?.total, cart?.currency) }}</strong>
+                    </div>
+                  </div>
+                  <p
+                    v-if="checkoutError"
+                    class="notice error"
+                    role="alert"
+                  >
+                    {{ checkoutError }}
+                  </p>
+                  <button
+                    type="submit"
+                    class="button primary full"
+                    :disabled="checkoutSubmitting"
+                  >
+                    {{ checkoutSubmitting ? '正在提交订单…' : '提交订单' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="text-button"
+                    @click="checkoutStep = 'cart'"
+                  >
+                    返回购物车
+                  </button>
+                </form>
+              </template>
+
+              <template v-else-if="cartItems.length">
+                <div class="cart-item-list">
+                  <article
+                    v-for="item in cartItems"
+                    :key="item.productId"
+                    class="card cart-item"
+                  >
+                    <div class="cart-item-visual">
+                      <ProductVisual :product="item.product" />
+                    </div>
+                    <div class="cart-item-main">
+                      <div class="cart-item-heading">
+                        <strong>{{ item.product.name }}</strong>
+                        <span>{{ formatCartAmount(item.lineTotal, item.product.currency) }}</span>
+                      </div>
+                      <small>
+                        {{ item.product.category.name }}
+                        <template v-if="item.product.spec"> · {{ item.product.spec }}</template>
+                      </small>
+                      <span
+                        v-if="!item.available"
+                        class="cart-unavailable"
+                      >{{ item.unavailableReason }}</span>
+                      <div class="cart-item-controls">
+                        <div class="qty-stepper">
+                          <button
+                            type="button"
+                            :disabled="cartItemBusy === item.productId"
+                            aria-label="减少数量"
+                            @click="updateCartQuantity(item, item.quantity - 1)"
+                          >
+                            −
+                          </button>
+                          <span>{{ item.quantity }}</span>
+                          <button
+                            type="button"
+                            :disabled="cartItemBusy === item.productId || item.quantity >= 99"
+                            aria-label="增加数量"
+                            @click="updateCartQuantity(item, item.quantity + 1)"
+                          >
+                            +
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          class="text-button"
+                          :disabled="cartItemBusy === item.productId"
+                          @click="removeCartItem(item)"
+                        >
+                          移除
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                </div>
+                <div class="card cart-summary">
+                  <div class="summary-row">
+                    <span>商品小计</span>
+                    <span>{{ formatCartAmount(cart?.subtotal, cart?.currency) }}</span>
+                  </div>
+                  <div class="summary-row">
+                    <span>运费</span>
+                    <span>{{ Number(cart?.shippingFee ?? 0) > 0 ? formatCartAmount(cart?.shippingFee, cart?.currency) : '包邮' }}</span>
+                  </div>
+                  <p
+                    v-if="cart?.freeShippingRemaining"
+                    class="shipping-hint"
+                  >
+                    再购 {{ formatCartAmount(cart.freeShippingRemaining, cart.currency) }} 即可包邮
+                  </p>
+                  <p class="shipping-notice">
+                    {{ cart?.shippingNotice }}
+                  </p>
+                  <div class="summary-total">
+                    <span>应付总额</span>
+                    <strong>{{ formatCartAmount(cart?.total, cart?.currency) }}</strong>
+                  </div>
+                  <button
+                    type="button"
+                    class="button primary full"
+                    :disabled="cartItems.some((item) => !item.available)"
+                    @click="startCheckout"
+                  >
+                    去结算
+                  </button>
+                  <button
+                    type="button"
+                    class="text-button"
+                    @click="clearCart"
+                  >
+                    清空购物车
+                  </button>
+                </div>
+              </template>
+
+              <div
+                v-else
+                class="empty-state favorites-empty"
+              >
+                <span class="empty-icon">▤</span>
+                <strong>购物车还是空的</strong>
+                <span>去商品页挑选喜欢的商品加入购物车吧。</span>
+                <button
+                  type="button"
+                  class="button primary"
+                  @click="goCatalog"
+                >
+                  去逛逛
+                </button>
+              </div>
+            </template>
+          </section>
+        </template>
+
         <template v-else>
           <section class="service-view">
             <SupportWorkspace
-              :tenant-id="home.tenant.id"
               :draft="serviceDraft"
+              :tenant-ref="home.tenant.slug"
+              :brand-name="home.settings.brandName"
             />
           </section>
         </template>
@@ -784,7 +1538,7 @@ onMounted(loadHome);
 
       <footer class="app-footer">
         <span>{{ home.settings.brandName }}</span>
-        <span>商品资料展示 · 人工服务与售后支持</span>
+        <span>在线下单 · 安全付款 · 人工服务与售后支持</span>
       </footer>
 
       <div
@@ -796,6 +1550,7 @@ onMounted(loadHome);
 
       <nav
         class="bottom-nav"
+        :class="{ 'with-cart': checkoutAvailable }"
         aria-label="主导航"
       >
         <button
@@ -825,6 +1580,19 @@ onMounted(loadHome);
             v-if="favorites.length"
             class="nav-badge"
           >{{ favorites.length }}</span>
+        </button>
+        <button
+          v-if="checkoutAvailable"
+          type="button"
+          :class="{ active: activeTab === 'cart' }"
+          @click="openCart"
+        >
+          <span class="nav-glyph">▤</span>
+          <small>购物车</small>
+          <span
+            v-if="cartCount > 0"
+            class="nav-badge"
+          >{{ cartCount > 99 ? '99+' : cartCount }}</span>
         </button>
         <button
           type="button"
@@ -901,9 +1669,14 @@ onMounted(loadHome);
       :favorites="favorites"
       :service-notice="home?.settings.serviceNotice ?? ''"
       :online-sales-message="home?.onlineSales.message ?? ''"
+      :checkout-available="checkoutAvailable"
+      :learning-mode="home?.learningMode ?? false"
+      :shipping-notice="home?.settings.shippingNotice ?? ''"
+      :adding="addingProductId === selectedProduct.id"
       @close="closeProduct"
       @favorite="toggleFavorite(selectedProduct.slug, selectedProduct.name)"
       @consult="consultSelected"
+      @add-to-cart="addToCart(selectedProduct)"
       @view="openProduct($event.slug)"
       @favorite-related="toggleFavorite($event)"
       @consult-related="consultProduct($event)"

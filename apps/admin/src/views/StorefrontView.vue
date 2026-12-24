@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   api,
+  ApiError,
   type Page,
   type ProductAvailability,
   type StorefrontAnnouncement,
@@ -17,6 +18,7 @@ const activeTab = ref<'settings' | 'products' | 'categories' | 'announcements'>(
 
 const settingsLoading = ref(false);
 const settingsSaving = ref(false);
+const settingsError = ref('');
 const settings = reactive<StorefrontSettings>({
   brandName: '',
   brandMark: '',
@@ -29,7 +31,10 @@ const settings = reactive<StorefrontSettings>({
   onlineSalesEnabled: false,
   onlineSalesApprovalRef: null,
   onlineSalesMarket: null,
-  onlineSales: { enabled: false, reason: '' },
+  shippingFee: '12.00',
+  freeShippingThreshold: '199.00',
+  shippingNotice: '',
+  onlineSales: { enabled: false, checkoutAvailable: false, reason: '' },
   updatedAt: '',
 });
 const settingsForm = reactive({
@@ -44,12 +49,17 @@ const settingsForm = reactive({
   onlineSalesEnabled: false,
   onlineSalesApprovalRef: '',
   onlineSalesMarket: '',
+  shippingFee: '',
+  freeShippingThreshold: '',
+  shippingNotice: '',
 });
 
 const categories = ref<StorefrontCategory[]>([]);
 const categoriesLoading = ref(false);
 const categoryDialog = ref(false);
 const categorySaving = ref(false);
+const categoryFormError = ref('');
+const categoryRowsBusy = reactive<Record<string, boolean>>({});
 const editingCategoryId = ref<string | null>(null);
 const categoryForm = reactive({
   name: '',
@@ -66,6 +76,8 @@ const productPagination = reactive({ page: 1, pageSize: 20, total: 0 });
 const productFilters = reactive({ keyword: '', categoryId: '', status: '' });
 const productDialog = ref(false);
 const productSaving = ref(false);
+const productFormError = ref('');
+const productRowsBusy = reactive<Record<string, boolean>>({});
 const editingProductId = ref<string | null>(null);
 const productForm = reactive({
   name: '',
@@ -79,6 +91,7 @@ const productForm = reactive({
   referencePrice: '' as string | number,
   currency: 'CNY',
   availability: 'IN_STOCK' as ProductAvailability,
+  onlineSaleEligible: false,
   imageUrl: '',
   gallery: '',
   tags: '',
@@ -91,6 +104,8 @@ const announcements = ref<StorefrontAnnouncement[]>([]);
 const announcementsLoading = ref(false);
 const announcementDialog = ref(false);
 const announcementSaving = ref(false);
+const announcementFormError = ref('');
+const announcementRowsBusy = reactive<Record<string, boolean>>({});
 const editingAnnouncementId = ref<string | null>(null);
 const announcementForm = reactive({
   title: '',
@@ -98,6 +113,22 @@ const announcementForm = reactive({
   sortOrder: 0,
   isActive: true,
 });
+
+function formatActionError(error: unknown, fallback: string) {
+  if (error instanceof ApiError) {
+    if (error.code === 'CATEGORY_HAS_PRODUCTS') {
+      return '该分类下仍有商品，请先移走或删除这些商品后再删除分类。';
+    }
+    if (error.code === 'SLUG_ALREADY_EXISTS') {
+      return error.message || 'Slug 已存在，请更换后重试。';
+    }
+    if (error.status === 409) {
+      return error.message || '数据冲突，请刷新后重试。';
+    }
+    return error.message || fallback;
+  }
+  return error instanceof Error ? error.message : fallback;
+}
 
 const availabilityLabels: Record<ProductAvailability, string> = {
   IN_STOCK: '现货展示',
@@ -129,6 +160,7 @@ async function loadSettings() {
   try {
     const result = await api.get<StorefrontSettings>('/storefront-admin/settings');
     Object.assign(settings, result);
+    settingsError.value = '';
     settingsForm.brandName = result.brandName;
     settingsForm.brandMark = result.brandMark;
     settingsForm.tagline = result.tagline;
@@ -140,8 +172,17 @@ async function loadSettings() {
     settingsForm.onlineSalesEnabled = result.onlineSalesEnabled;
     settingsForm.onlineSalesApprovalRef = result.onlineSalesApprovalRef ?? '';
     settingsForm.onlineSalesMarket = result.onlineSalesMarket ?? '';
+    settingsForm.shippingFee = String(result.shippingFee ?? '');
+    settingsForm.freeShippingThreshold =
+      result.freeShippingThreshold === null ||
+      result.freeShippingThreshold === undefined
+        ? ''
+        : String(result.freeShippingThreshold);
+    settingsForm.shippingNotice = result.shippingNotice ?? '';
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '品牌设置加载失败');
+    const message = formatActionError(error, '品牌设置加载失败');
+    settingsError.value = message;
+    ElMessage.error(message);
   } finally {
     settingsLoading.value = false;
   }
@@ -160,25 +201,65 @@ async function saveSettings() {
     ElMessage.warning('开启线上交易前，请填写目标市场与书面合规结论编号');
     return;
   }
+  const shippingFee = Number(settingsForm.shippingFee || '0');
+  if (!Number.isFinite(shippingFee) || shippingFee < 0) {
+    ElMessage.warning('统一运费必须为非负数字');
+    return;
+  }
+  let freeShippingThreshold: number | null = null;
+  if (settingsForm.freeShippingThreshold.trim() !== '') {
+    freeShippingThreshold = Number(settingsForm.freeShippingThreshold);
+    if (!Number.isFinite(freeShippingThreshold) || freeShippingThreshold < 0) {
+      ElMessage.warning('满额包邮门槛必须为非负数字，或留空表示不启用');
+      return;
+    }
+  }
   settingsSaving.value = true;
+  settingsError.value = '';
   try {
-    await api.patch('/storefront-admin/settings', {
-      brandName: settingsForm.brandName.trim(),
-      brandMark: settingsForm.brandMark.trim(),
-      tagline: settingsForm.tagline.trim(),
-      heroBadge: settingsForm.heroBadge.trim(),
-      heroTitle: settingsForm.heroTitle.trim(),
-      heroSubtitle: settingsForm.heroSubtitle.trim(),
-      serviceNotice: settingsForm.serviceNotice.trim(),
-      serviceHours: settingsForm.serviceHours.trim(),
-      onlineSalesEnabled: settingsForm.onlineSalesEnabled,
-      onlineSalesApprovalRef: settingsForm.onlineSalesApprovalRef.trim(),
-      onlineSalesMarket: settingsForm.onlineSalesMarket.trim(),
-    });
+    const saved = await api.patch<StorefrontSettings>(
+      '/storefront-admin/settings',
+      {
+        brandName: settingsForm.brandName.trim(),
+        brandMark: settingsForm.brandMark.trim(),
+        tagline: settingsForm.tagline.trim(),
+        heroBadge: settingsForm.heroBadge.trim(),
+        heroTitle: settingsForm.heroTitle.trim(),
+        heroSubtitle: settingsForm.heroSubtitle.trim(),
+        serviceNotice: settingsForm.serviceNotice.trim(),
+        serviceHours: settingsForm.serviceHours.trim(),
+        onlineSalesEnabled: settingsForm.onlineSalesEnabled,
+        onlineSalesApprovalRef: settingsForm.onlineSalesApprovalRef.trim(),
+        onlineSalesMarket: settingsForm.onlineSalesMarket.trim(),
+        shippingFee,
+        freeShippingThreshold,
+        shippingNotice: settingsForm.shippingNotice.trim(),
+      },
+    );
+    Object.assign(settings, saved);
+    settingsForm.brandName = saved.brandName;
+    settingsForm.brandMark = saved.brandMark;
+    settingsForm.tagline = saved.tagline;
+    settingsForm.heroBadge = saved.heroBadge;
+    settingsForm.heroTitle = saved.heroTitle;
+    settingsForm.heroSubtitle = saved.heroSubtitle;
+    settingsForm.serviceNotice = saved.serviceNotice;
+    settingsForm.serviceHours = saved.serviceHours;
+    settingsForm.onlineSalesEnabled = saved.onlineSalesEnabled;
+    settingsForm.onlineSalesApprovalRef = saved.onlineSalesApprovalRef ?? '';
+    settingsForm.onlineSalesMarket = saved.onlineSalesMarket ?? '';
+    settingsForm.shippingFee = String(saved.shippingFee ?? '');
+    settingsForm.freeShippingThreshold =
+      saved.freeShippingThreshold === null ||
+      saved.freeShippingThreshold === undefined
+        ? ''
+        : String(saved.freeShippingThreshold);
+    settingsForm.shippingNotice = saved.shippingNotice ?? '';
     ElMessage.success('品牌设置已保存');
-    await loadSettings();
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '保存失败');
+    const message = formatActionError(error, '保存失败');
+    settingsError.value = message;
+    ElMessage.error(message);
   } finally {
     settingsSaving.value = false;
   }
@@ -205,6 +286,7 @@ function openCategoryDialog(category?: StorefrontCategory) {
   categoryForm.icon = category?.icon ?? '';
   categoryForm.sortOrder = category?.sortOrder ?? 0;
   categoryForm.isActive = category?.isActive ?? true;
+  categoryFormError.value = '';
   categoryDialog.value = true;
 }
 
@@ -214,6 +296,7 @@ async function saveCategory() {
     return;
   }
   categorySaving.value = true;
+  categoryFormError.value = '';
   try {
     const payload = {
       name: categoryForm.name.trim(),
@@ -236,20 +319,31 @@ async function saveCategory() {
     categoryDialog.value = false;
     await loadCategories();
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '保存失败');
+    const message = formatActionError(error, '保存失败');
+    categoryFormError.value = message;
+    ElMessage.error(message);
   } finally {
     categorySaving.value = false;
   }
 }
 
 async function toggleCategory(category: StorefrontCategory) {
+  if (categoryRowsBusy[category.id]) return;
+  const previous = category.isActive;
+  category.isActive = !previous;
+  categoryRowsBusy[category.id] = true;
   try {
-    await api.patch(`/storefront-admin/categories/${category.id}`, {
-      isActive: !category.isActive,
-    });
-    await loadCategories();
+    const updated = await api.patch<StorefrontCategory>(
+      `/storefront-admin/categories/${category.id}`,
+      { isActive: category.isActive },
+    );
+    category.isActive = updated.isActive;
+    ElMessage.success(updated.isActive ? '分类已启用' : '分类已停用');
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '更新失败');
+    category.isActive = previous;
+    ElMessage.error(formatActionError(error, '更新失败'));
+  } finally {
+    categoryRowsBusy[category.id] = false;
   }
 }
 
@@ -266,9 +360,9 @@ async function removeCategory(category: StorefrontCategory) {
   try {
     await api.delete(`/storefront-admin/categories/${category.id}`);
     ElMessage.success('分类已删除');
-    await loadCategories();
+    await Promise.all([loadCategories(), loadProducts()]);
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '删除失败');
+    ElMessage.error(formatActionError(error, '删除失败'));
   }
 }
 
@@ -325,12 +419,14 @@ function openProductDialog(product?: StorefrontProductRecord) {
   productForm.referencePrice = product?.referencePrice ?? '';
   productForm.currency = product?.currency ?? 'CNY';
   productForm.availability = product?.availability ?? 'IN_STOCK';
+  productForm.onlineSaleEligible = product?.onlineSaleEligible ?? false;
   productForm.imageUrl = product?.imageUrl ?? '';
   productForm.gallery = (product?.gallery ?? []).join('\n');
   productForm.tags = (product?.tags ?? []).join(', ');
   productForm.isFeatured = product?.isFeatured ?? false;
   productForm.isActive = product?.isActive ?? true;
   productForm.sortOrder = product?.sortOrder ?? 0;
+  productFormError.value = '';
   productDialog.value = true;
 }
 
@@ -358,6 +454,7 @@ async function saveProduct() {
     referencePrice = numeric;
   }
   productSaving.value = true;
+  productFormError.value = '';
   try {
     const gallery = productForm.gallery
       .split(/\n|,/)
@@ -379,6 +476,7 @@ async function saveProduct() {
       referencePrice,
       currency: productForm.currency.trim() || 'CNY',
       availability: productForm.availability,
+      onlineSaleEligible: productForm.onlineSaleEligible,
       imageUrl: productForm.imageUrl.trim(),
       gallery,
       tags,
@@ -396,31 +494,51 @@ async function saveProduct() {
     productDialog.value = false;
     await Promise.all([loadProducts(), loadCategories()]);
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '保存失败');
+    const message = formatActionError(error, '保存失败');
+    productFormError.value = message;
+    ElMessage.error(message);
   } finally {
     productSaving.value = false;
   }
 }
 
 async function toggleProductActive(product: StorefrontProductRecord) {
+  if (productRowsBusy[product.id]) return;
+  const previous = product.isActive;
+  product.isActive = !previous;
+  productRowsBusy[product.id] = true;
   try {
-    await api.patch(`/storefront-admin/products/${product.id}`, {
-      isActive: !product.isActive,
-    });
-    await loadProducts();
+    const updated = await api.patch<StorefrontProductRecord>(
+      `/storefront-admin/products/${product.id}`,
+      { isActive: product.isActive },
+    );
+    product.isActive = updated.isActive;
+    ElMessage.success(updated.isActive ? '商品已上架' : '商品已下架');
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '更新失败');
+    product.isActive = previous;
+    ElMessage.error(formatActionError(error, '更新失败'));
+  } finally {
+    productRowsBusy[product.id] = false;
   }
 }
 
 async function toggleProductFeatured(product: StorefrontProductRecord) {
+  if (productRowsBusy[product.id]) return;
+  const previous = product.isFeatured;
+  product.isFeatured = !previous;
+  productRowsBusy[product.id] = true;
   try {
-    await api.patch(`/storefront-admin/products/${product.id}`, {
-      isFeatured: !product.isFeatured,
-    });
-    await loadProducts();
+    const updated = await api.patch<StorefrontProductRecord>(
+      `/storefront-admin/products/${product.id}`,
+      { isFeatured: product.isFeatured },
+    );
+    product.isFeatured = updated.isFeatured;
+    ElMessage.success(updated.isFeatured ? '已设为首页精选' : '已取消首页精选');
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '更新失败');
+    product.isFeatured = previous;
+    ElMessage.error(formatActionError(error, '更新失败'));
+  } finally {
+    productRowsBusy[product.id] = false;
   }
 }
 
@@ -439,7 +557,7 @@ async function removeProduct(product: StorefrontProductRecord) {
     ElMessage.success('商品已删除');
     await Promise.all([loadProducts(), loadCategories()]);
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '删除失败');
+    ElMessage.error(formatActionError(error, '删除失败'));
   }
 }
 
@@ -462,6 +580,7 @@ function openAnnouncementDialog(item?: StorefrontAnnouncement) {
   announcementForm.content = item?.content ?? '';
   announcementForm.sortOrder = item?.sortOrder ?? 0;
   announcementForm.isActive = item?.isActive ?? true;
+  announcementFormError.value = '';
   announcementDialog.value = true;
 }
 
@@ -475,6 +594,7 @@ async function saveAnnouncement() {
     return;
   }
   announcementSaving.value = true;
+  announcementFormError.value = '';
   try {
     const payload = {
       title: announcementForm.title.trim(),
@@ -495,20 +615,31 @@ async function saveAnnouncement() {
     announcementDialog.value = false;
     await loadAnnouncements();
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '保存失败');
+    const message = formatActionError(error, '保存失败');
+    announcementFormError.value = message;
+    ElMessage.error(message);
   } finally {
     announcementSaving.value = false;
   }
 }
 
 async function toggleAnnouncement(item: StorefrontAnnouncement) {
+  if (announcementRowsBusy[item.id]) return;
+  const previous = item.isActive;
+  item.isActive = !previous;
+  announcementRowsBusy[item.id] = true;
   try {
-    await api.patch(`/storefront-admin/announcements/${item.id}`, {
-      isActive: !item.isActive,
-    });
-    await loadAnnouncements();
+    const updated = await api.patch<StorefrontAnnouncement>(
+      `/storefront-admin/announcements/${item.id}`,
+      { isActive: item.isActive },
+    );
+    item.isActive = updated.isActive;
+    ElMessage.success(updated.isActive ? '公告已展示' : '公告已隐藏');
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '更新失败');
+    item.isActive = previous;
+    ElMessage.error(formatActionError(error, '更新失败'));
+  } finally {
+    announcementRowsBusy[item.id] = false;
   }
 }
 
@@ -527,7 +658,7 @@ async function removeAnnouncement(item: StorefrontAnnouncement) {
     ElMessage.success('公告已删除');
     await loadAnnouncements();
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '删除失败');
+    ElMessage.error(formatActionError(error, '删除失败'));
   }
 }
 
@@ -562,7 +693,7 @@ onMounted(async () => {
         STOREFRONT
       </p>
       <h1>品牌商城内容</h1>
-      <p>维护移动端品牌展示页的自有商品、分类、公告与合规交易开关；线上交易默认关闭。</p>
+      <p>维护移动端品牌商城的商品、分类、公告、配送与合规交易设置；线上交易受合规结论和平台开关双重控制。</p>
     </div>
     <el-button
       :loading="productsLoading || categoriesLoading || announcementsLoading"
@@ -575,9 +706,9 @@ onMounted(async () => {
   <el-alert
     v-if="settings.onlineSales"
     class="storefront-alert"
-    :title="settings.onlineSales.enabled ? '已记录线上交易合规结论' : '当前仅展示商品，线上交易关闭'"
+    :title="settings.learningMode ? '个人学习模式：仅模拟交易' : settings.onlineSales.checkoutAvailable ? '线上交易已开放' : (settings.onlineSales.enabled ? '已记录线上交易合规结论，等待平台开关' : '当前仅展示商品，线上交易关闭')"
     :description="settings.onlineSales.reason"
-    :type="settings.onlineSales.enabled ? 'warning' : 'info'"
+    :type="settings.onlineSales.checkoutAvailable ? 'warning' : 'info'"
     :closable="false"
     show-icon
   />
@@ -692,6 +823,8 @@ onMounted(async () => {
             <template #default="{ row }">
               <el-switch
                 :model-value="row.isActive"
+                :loading="Boolean(productRowsBusy[row.id])"
+                :disabled="Boolean(productRowsBusy[row.id])"
                 @change="toggleProductActive(row)"
               />
             </template>
@@ -703,6 +836,8 @@ onMounted(async () => {
             <template #default="{ row }">
               <el-switch
                 :model-value="row.isFeatured"
+                :loading="Boolean(productRowsBusy[row.id])"
+                :disabled="Boolean(productRowsBusy[row.id])"
                 @change="toggleProductFeatured(row)"
               />
             </template>
@@ -810,6 +945,8 @@ onMounted(async () => {
             <template #default="{ row }">
               <el-switch
                 :model-value="row.isActive"
+                :loading="Boolean(categoryRowsBusy[row.id])"
+                :disabled="Boolean(categoryRowsBusy[row.id])"
                 @change="toggleCategory(row)"
               />
             </template>
@@ -887,6 +1024,8 @@ onMounted(async () => {
             <template #default="{ row }">
               <el-switch
                 :model-value="row.isActive"
+                :loading="Boolean(announcementRowsBusy[row.id])"
+                :disabled="Boolean(announcementRowsBusy[row.id])"
                 @change="toggleAnnouncement(row)"
               />
             </template>
@@ -1004,9 +1143,37 @@ onMounted(async () => {
             type="warning"
             :closable="false"
             show-icon
-            title="仅展示商品为当前默认模式"
-            description="即使填写了合规结论并开启商户开关，服务端仍受平台运行时开关控制；当前版本不提供购物车、下单、支付或配送承诺。"
+            title="开启后开放获准商品的购物车、下单、付款与配送流程"
+            :description="settings.learningMode ? '本地开发环境正在使用 mock 学习模式：有价格且可售的商品均可练习购物流程，不会产生真实扣款。设置 NODE_ENV=production 或启用支付宝后，此模式自动关闭，真实支付仅接受逐件获准的商品。' : '商品默认不允许线上销售，需逐件确认属于非烟草且获准线上销售后再勾选；服务端仍受 STOREFRONT_ONLINE_SALES_ENABLED 控制。mock 仅用于本地演示，真实收款需配置已签约的支付宝手机网站支付。'"
           />
+          <div class="storefront-form-grid storefront-compliance-grid">
+            <el-form-item label="统一运费（元）">
+              <el-input
+                v-model.trim="settingsForm.shippingFee"
+                inputmode="decimal"
+                placeholder="例如：12"
+              />
+            </el-form-item>
+            <el-form-item label="满额包邮门槛（元，留空不包邮）">
+              <el-input
+                v-model.trim="settingsForm.freeShippingThreshold"
+                inputmode="decimal"
+                placeholder="例如：199"
+              />
+            </el-form-item>
+            <el-form-item
+              label="配送与发货说明"
+              class="span-2"
+            >
+              <el-input
+                v-model.trim="settingsForm.shippingNotice"
+                type="textarea"
+                :rows="2"
+                maxlength="300"
+                placeholder="例如：下单后 48 小时内发货"
+              />
+            </el-form-item>
+          </div>
           <div class="storefront-form-grid storefront-compliance-grid">
             <el-form-item label="目标市场">
               <el-input
@@ -1031,8 +1198,16 @@ onMounted(async () => {
             </el-form-item>
           </div>
           <p class="storefront-compliance-note">
-            当前生效状态：{{ settings.onlineSales.enabled ? '已记录合规结论' : '关闭' }} · {{ settings.onlineSales.reason }}
+            当前生效状态：{{ settings.onlineSales.checkoutAvailable ? '线上交易已开放' : (settings.onlineSales.enabled ? '已记录合规结论，等待平台开关' : '关闭') }} · {{ settings.onlineSales.reason }}
           </p>
+          <el-alert
+            v-if="settingsError"
+            class="storefront-form-error"
+            :title="settingsError"
+            type="error"
+            :closable="false"
+            show-icon
+          />
           <el-button
             type="primary"
             :loading="settingsSaving"
@@ -1048,8 +1223,16 @@ onMounted(async () => {
   <el-dialog
     v-model="productDialog"
     :title="editingProductId ? '编辑商品' : '新建商品'"
-    width="680px"
+    width="min(680px, 92vw)"
   >
+    <el-alert
+      v-if="productFormError"
+      class="storefront-form-error"
+      :title="productFormError"
+      type="error"
+      :closable="false"
+      show-icon
+    />
     <el-form label-position="top">
       <div class="storefront-form-grid">
         <el-form-item
@@ -1135,10 +1318,10 @@ onMounted(async () => {
             maxlength="120"
           />
         </el-form-item>
-        <el-form-item label="参考展示价（非在线交易）">
+        <el-form-item label="销售单价（元，留空仅咨询）">
           <el-input
             v-model="productForm.referencePrice"
-            placeholder="留空表示咨询参考价"
+            placeholder="留空表示仅咨询不下单"
           />
         </el-form-item>
         <el-form-item label="币种">
@@ -1182,6 +1365,12 @@ onMounted(async () => {
         <el-form-item label="上架展示">
           <el-switch v-model="productForm.isActive" />
         </el-form-item>
+        <el-form-item label="获准线上销售（非烟草）">
+          <el-switch v-model="productForm.onlineSaleEligible" />
+          <small class="storefront-form-hint">
+            仅对已确认属于非烟草且获准线上销售的商品开启；默认关闭。
+          </small>
+        </el-form-item>
         <el-form-item label="首页精选">
           <el-switch v-model="productForm.isFeatured" />
         </el-form-item>
@@ -1204,8 +1393,16 @@ onMounted(async () => {
   <el-dialog
     v-model="categoryDialog"
     :title="editingCategoryId ? '编辑分类' : '新建分类'"
-    width="480px"
+    width="min(480px, 92vw)"
   >
+    <el-alert
+      v-if="categoryFormError"
+      class="storefront-form-error"
+      :title="categoryFormError"
+      type="error"
+      :closable="false"
+      show-icon
+    />
     <el-form label-position="top">
       <el-form-item
         label="分类名称"
@@ -1264,8 +1461,16 @@ onMounted(async () => {
   <el-dialog
     v-model="announcementDialog"
     :title="editingAnnouncementId ? '编辑公告' : '新建公告'"
-    width="520px"
+    width="min(520px, 92vw)"
   >
+    <el-alert
+      v-if="announcementFormError"
+      class="storefront-form-error"
+      :title="announcementFormError"
+      type="error"
+      :closable="false"
+      show-icon
+    />
     <el-form label-position="top">
       <el-form-item
         label="公告标题"
@@ -1345,5 +1550,38 @@ onMounted(async () => {
   color: #7d8999;
   font-size: 11px;
   line-height: 1.7;
+}
+.storefront-form-error { margin-bottom: 14px; }
+.storefront-form-hint {
+  display: block;
+  margin-left: 8px;
+  max-width: 290px;
+  color: #8a7958;
+  font-size: 10px;
+  line-height: 1.5;
+}
+.storefront-form-grid :deep(.el-form-item) { margin-bottom: 15px; }
+.storefront-form-grid :deep(.el-form-item__label) {
+  color: #526074;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.storefront-form-grid :deep(.el-input-number),
+.storefront-form-grid :deep(.el-select) { width: 100%; }
+.storefront-tab-toolbar + .el-table,
+.table-card :deep(.el-table) { width: 100%; }
+
+@media (max-width: 640px) {
+  .page-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .storefront-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .storefront-form-grid .span-2 { grid-column: span 1; }
+  .storefront-tab-toolbar { gap: 10px; }
+  .storefront-announcement-preview { max-width: 200px; }
+  .table-card :deep(.el-card__body) { overflow-x: auto; }
 }
 </style>

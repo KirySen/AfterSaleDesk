@@ -24,7 +24,9 @@
 - [x] AI 售后助手后端：知识库 FAQ 检索与引用、回复草稿、工单摘要、优先级建议（规则兜底）
 - [x] 第一版：ERP 只读订单同步（Mock / 通用 HTTP 适配器）、订单中心、售后处理流程、客户 360 与内部备注、人工回访任务、扩展运营报表
 - [x] 自有品牌移动端商品展示 H5：公告轮播、主推/精选/热销商品、分类导览、搜索、商品详情、本地收藏、人工服务与售后入口
-- [x] 品牌商城内容管理：租户隔离的商品、分类、公告与店铺设置；线上交易受书面合规结论与平台开关双重约束，默认关闭
+- [x] 品牌商城内容管理与完整线上交易：购物车、下单、模拟支付、运费/满包邮规则、收货地址、发货物流、确认收货、退款与订单管理；受书面合规结论与平台开关双重约束
+- [x] 消费者邮箱验证码注册（租户内邮箱唯一、哈希验证码、过期/尝试次数/冷却/限流/一次性消费、RLS 挑战表）与手机号 + 密码登录互通
+- [x] 品牌商城管理端修复（Element Plus 弹窗/开关/标签页/加载指令等补全与失败回退提示）及 H5/工单详情响应式样式整改、最小浏览器回归测试
 - [ ] AI 效果评测脚本、H5 FAQ 交互界面（需配置模型提供方并补充真实评测；管理端工单详情已接入草稿/摘要/优先级建议）
 
 详细架构、ER 图和一致性设计见 [`docs/architecture.md`](docs/architecture.md)。
@@ -83,13 +85,37 @@ Compose 不向公网发布 PostgreSQL 端口；上传目录和 Caddy 证书数�
 Seed 会创建管理员、客服和消费者账号，并输出租户 ID。员工和消费者使用相互隔离的身份/JWT：
 
 - 管理员、客服：租户 ID + 邮箱 + 密码登录，访问员工工单和管理后台。
-- 消费者：租户 ID + `SEED_CUSTOMER_PHONE` + 密码登录，只能访问本人工单。
+- 消费者：从当前品牌商城（店铺 slug/上下文，无需填写商户 ID）使用邮箱、手机号、密码和邮箱验证码注册，或使用手机号 + 密码登录；服务端按手机号和密码自动匹配唯一商户账户，只能访问本人数据。消费者登录响应与 `/customer/auth/me` 不返回 `tenantId`。如果多个商户下同手机号且同密码对应多个账户，系统会拒绝登录而不猜测账户。
 - Access Token 短期有效；Refresh Token 服务端仅存哈希并支持轮换/撤销。
-- 登录按租户和账号维度限流；Compose 使用 Redis，普通本地开发未配置 Redis 时回退到进程内限流。
+- 登录按账号维度限流；邮箱验证码按租户+邮箱和 IP 限流，并有发送冷却与尝试次数上限；Compose 使用 Redis，普通本地开发未配置 Redis 时回退到进程内限流。
 
 员工认证接口：`POST /api/v1/auth/login`、`POST /api/v1/auth/refresh`、
 `POST /api/v1/auth/logout`、`GET /api/v1/auth/me`。
-消费者认证接口位于 `/api/v1/customer/auth/*`，支持 login/refresh/logout/me。
+消费者认证接口：`POST /api/v1/customer/auth/login|refresh|logout`、`GET /api/v1/customer/auth/me`；
+邮箱注册接口：`POST /api/v1/storefront/:tenantRef/customer/auth/email-code`、`POST /api/v1/storefront/:tenantRef/customer/auth/register`。
+
+### 消费者邮箱注册与邮件配置
+
+- `Customer` 增加规范化邮箱与 `emailVerifiedAt`，邮箱在租户内唯一；历史账户邮箱保持可空，不伪造回填。
+- 邮箱验证码只保存基于 `EMAIL_VERIFICATION_SECRET`（未配置时回退 `JWT_ACCESS_SECRET`）的 HMAC 哈希，不保存或返回明文；默认 10 分钟有效、60 秒发送冷却、最多 5 次尝试、使用后一次性消费失效，重放不会创建重复账户。
+- 新增 `CustomerEmailVerification` 挑战表（带 `tenantId`），迁移授予 `aftersale_rls_app` 权限并启用 PostgreSQL RLS `tenant_isolation` 策略。
+- 邮件发送通过 `MailService` 抽象：生产使用 `MAIL_DRIVER=smtp` 配置 `SMTP_HOST/SMTP_PORT/SMTP_SECURE/SMTP_USER/SMTP_PASSWORD/MAIL_FROM`；`MAIL_DRIVER=fake` 仅用于本地/测试且在生产环境会直接启动失败，fake 只写入内存 outbox，不通过任何 HTTP 接口暴露验证码。
+- 生产未配置邮件服务时，发送验证码明确返回 `503 MAIL_NOT_CONFIGURED`，不会创建未验证消费者账户。
+- H5 服务页提供“登录 / 邮箱注册”切换；注册表单错误靠近对应字段，发送按钮带发送中、重发倒计时、过期/已注册/尝试过多等状态提示，注册成功后自动登录。
+
+```env
+MAIL_DRIVER=smtp
+MAIL_FROM=noreply@example.com
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=
+SMTP_PASSWORD=
+EMAIL_VERIFICATION_SECRET=
+EMAIL_CODE_TTL_SECONDS=600
+EMAIL_CODE_COOLDOWN_SECONDS=60
+EMAIL_CODE_MAX_ATTEMPTS=5
+```
 
 员工工单 API 包含列表、详情、`/:id/timeline`、管理员分配、客服接单、
 状态变更、公开回复和内部备注。`GET /api/v1/users/agents` 只允许管理员列出本租户客服。
@@ -150,29 +176,35 @@ ERP 适配器：
 → 消费者 H5 登录后看到本人订单 → 选择订单提交售后申请 → 管理员工单详情创建并推进售后、添加内部/公开事件
 → 客户详情添加内部备注并创建回访任务 → 客服完成任务、查看看板和同步记录。
 
-## 品牌商品展示 H5 与内容管理
+## 品牌商城、购物车与完整线上交易
 
-移动端 H5 已扩展为自有品牌商品展示 + 会员订单/售后中心，参考信息架构但不复制任何第三方商标、图片、文案或代码：
+移动端 H5 提供自有品牌商城、购物车、在线下单、模拟支付、配送地址与会员售后中心：
 
-- 首页：公告栏与弹窗轮播、主推商品、展示与合规提示、服务亮点、分类导览、精选/热销商品卡片、营业/服务时间与客服入口。
-- 商品：分类筛选、关键词搜索、商品详情与同分类推荐、本地收藏（仅保存在当前设备）。
-- 服务：沿用消费者登录、本人订单、提交售后/咨询、工单消息、附件上传预览与公开售后进度；从商品详情或列表发起咨询会预填售后主题。
-- 管理端新增「品牌商城」：商品管理（上下架、精选、参考展示价、规格、标签）、分类管理、公告管理、品牌首屏与合规设置，所有写操作记录审计日志。
+- 首页：公告栏与弹窗轮播、主推商品、交易与配送说明、服务亮点、分类导览、精选/热销商品卡片、营业/服务时间与客服入口。
+- 商品：分类筛选、关键词搜索、商品详情与同分类推荐、本地收藏；线上交易开启时，可购买商品（有销售价且非售罄/仅咨询）支持加入购物车。
+- 购物车与结算（需登录消费者账户）：修改数量、移除/清空、商品小计、运费/满额包邮计算、收货人/手机号/收货地址、提交订单。本地开发环境在 mock 支付下默认启用个人学习模式，可用有价格且可售的全部商品练习购物和模拟付款，不会真实扣款；生产环境及支付宝真实支付会强制要求商品逐件显式标记为非烟草且获准线上销售。订单先进入待客服确认状态，确认前不会创建支付单；客服确认后买家才能付款。
+- 订单与配送：订单状态流转 `PENDING_CONFIRMATION → PENDING_PAYMENT → PAID → SHIPPED → COMPLETED`（未确认/待付款时可 `CANCELLED`，已付款后可 `REFUNDED`）；管理员或客服坐席可在管理端订单详情确认订单并通知买家付款，管理员可登记物流公司/单号发货、标记完成、执行模拟退款；消费者可在 H5 服务页查看订单详情、支付记录与物流状态并确认收货。
+- 管理端「品牌商城」：商品管理（上下架、精选、销售单价、规格、标签）、分类管理、公告管理、品牌首屏、配送与运费设置、合规交易设置，所有写操作记录审计日志。
 
-合规前置条件与数据边界：
+交易门禁与支付边界：
 
-- 默认且当前版本仅展示商品，不提供购物车、下单、支付或配送承诺；交易 API 未开放。
-- 商户开启线上交易必须填写目标市场与书面合规结论编号/存档引用；即使满足，还需平台运行时开关 `STOREFRONT_ONLINE_SALES_ENABLED=true` 才会在状态上标记为已记录合规结论，且 `checkoutAvailable` 仍为 `false`。
-- 公开接口仅返回已上架且所属分类启用的商品、启用的分类与公告；不返回合规引用、内部 ID 之外的敏感字段或跨租户数据。
-- 新增 `StorefrontSetting`、`ProductCategory`、`Product`、`StorefrontAnnouncement` 均带 `tenantId` 并启用 PostgreSQL RLS。
+- 商户开启线上交易必须填写目标市场与书面合规结论编号/存档引用，且平台运行时开关 `STOREFRONT_ONLINE_SALES_ENABLED=true`；两者同时满足时公开首页返回 `onlineSales.enabled=true` 与 `checkoutAvailable=true`，才开放购物车、下单、支付与配送流程。任一条件不满足时保持展示模式（`checkoutAvailable=false`），公开接口不返回合规引用编号。
+- 支付当前使用可替换的 `PaymentGateway` 抽象与本地沙箱适配器 `MockPaymentGateway`（`PAYMENT_DRIVER=mock`）：实现支付单 PENDING/PAID/FAILED/CANCELLED/REFUNDED、幂等确认、失败重试与退款，但**不会产生真实扣款**。生产上线前必须替换为真实支付渠道适配器并完成目标市场合规确认。
+- 运费由店铺设置中的统一运费与满额包邮门槛计算；订单保存收货人、手机号、收货地址、物流公司/单号与发货/完成时间，发货后 H5 订单页显示物流单号。
+- 管理端「品牌商城」已补齐 Element Plus 弹窗、开关、标签页、数字输入、日期选择与加载指令/样式；编辑/删除/上下架/精选以服务端返回值为准，失败时回退开关并显示具体错误，分类下仍有商品时删除提示先移走或删除商品（保留 409 `CATEGORY_HAS_PRODUCTS`，不级联删除商品）。
+- 公开接口仅返回已上架且所属分类启用的商品、启用的分类与公告；不返回合规引用或跨租户敏感字段。
+- `StorefrontSetting`、`ProductCategory`、`Product`、`StorefrontAnnouncement`、`CartItem`、`Payment` 均带 `tenantId` 并启用 PostgreSQL RLS；订单、支付与购物车操作按消费者本人和租户隔离。
 
 主要接口：
 
 - 公开：`GET /api/v1/storefront/:tenantRef/home`、`GET /api/v1/storefront/:tenantRef/categories`、`GET /api/v1/storefront/:tenantRef/products`、`GET /api/v1/storefront/:tenantRef/products/:slugOrId`（`tenantRef` 支持租户 slug 或 ID）。
-- 管理员：`GET/PATCH /api/v1/storefront-admin/settings`，`GET/POST/PATCH/DELETE /api/v1/storefront-admin/categories|products|announcements`。
-- 消费者已有的登录、本人订单、工单/附件接口保持不变，H5 服务页直接复用。
+- 消费者购物车与交易（需消费者 Bearer 登录）：`GET/DELETE /api/v1/storefront/:tenantRef/customer/cart`、`POST/PATCH/DELETE /api/v1/storefront/:tenantRef/customer/cart/items[...]`、`POST /api/v1/storefront/:tenantRef/customer/orders`、`POST .../orders/:id/payments`、`POST .../orders/:id/payments/:paymentId/confirm`、`POST .../orders/:id/cancel`、`POST .../orders/:id/confirm-receipt`。仅 `PENDING_PAYMENT` 状态（客服确认后）允许创建支付单。
+- 客服/管理员订单确认：`POST /api/v1/storefront-admin/orders/:id/confirm`；仅管理员和客服坐席可调用，确认操作幂等并记录审计日志。
+- 支付宝异步通知：`POST /api/v1/storefront/payments/alipay/notify`；服务端验签并核对订单号、金额后才会将订单置为已支付，消费者不能通过前端接口伪造付款成功。
+- 管理员：`GET/PATCH /api/v1/storefront-admin/settings`，`GET/POST/PATCH/DELETE /api/v1/storefront-admin/categories|products|announcements`，`POST /api/v1/storefront-admin/orders/:id/ship|complete|refund`。
+- 消费者订单查询：`GET /api/v1/customer/orders`、`GET /api/v1/customer/orders/:id`（含支付、配送、物流字段）。
 
-本地 H5 默认使用 `demo-store` 演示租户，可通过 `?tenant=<slug>` 或页面租户入口切换；种子数据会幂等创建「山岚手作」品牌、3 个分类、8 个展示商品与 3 条公告。
+本地 H5 默认使用 `demo-store` 演示租户，可通过 `?tenant=<slug>` 或页面租户入口切换；种子数据会幂等创建「山岚手作」品牌、3 个分类、8 个商品与 3 条公告，并在本地演示环境默认开启线上交易（演示合规引用 `DEMO-SANDBOX-2026`；生产请替换为真实合规结论与支付适配器）。
 
 ## AI 售后助手（可选）
 
@@ -203,7 +235,14 @@ npm run test:e2e
 npm run build
 npm run build:h5
 npm run build:admin
+npm run test:ui
 ```
+
+- 浏览器回归测试（`npm run test:ui`）使用 Playwright + 本机 Google Chrome（不额外下载浏览器内核），自动启动本地 API（主库）、Admin 与 H5 Vite 服务，覆盖：管理端商品/分类/公告编辑后刷新持久化、删除后消失、Slug 冲突表单错误提示、分类非空删除提示；管理员确认订单后付款、发货与模拟退款；H5 登录、加入购物车、数量/运费结算、收货地址下单、等待客服确认、确认后模拟支付、确认收货。运行前需有已迁移/Seed 的主库和 `apps/api/.env` 中的管理员/消费者凭证；可通过 `E2E_TENANT_SLUG`、`E2E_ADMIN_EMAIL`、`E2E_ADMIN_PASSWORD`、`E2E_ADMIN_TENANT_ID`、`E2E_CUSTOMER_PHONE`、`E2E_CUSTOMER_PASSWORD` 覆盖。
+- 支付宝实收需在 `apps/api/.env` 配置 `PAYMENT_DRIVER=alipay`、支付宝应用 ID/应用私钥/支付宝公钥、HTTPS 异步通知 URL 和 H5 返回 URL。签约、网站备案与收款结算账户须由商户在支付宝开放平台完成审核和绑定；本项目不会也不能将个人账户强行设为收款账户。未完整配置支付宝时服务启动失败，不会以 mock 假冒真实收款。退款操作调用支付宝接口。
+- 本地个人学习模式仅在非生产、非测试环境且 `PAYMENT_DRIVER=mock` 时生效；设置 `STOREFRONT_LEARNING_MODE=false` 可关闭。`NODE_ENV=production` 或支付宝真实支付会自动关闭该模式并恢复商品资格限制。
+- 视觉/响应式核验：在本地 API、H5、Admin 运行时执行 `node scripts/browser-visual-check.cjs`（Compose 可通过 `H5_URL=http://localhost ADMIN_URL=http://localhost/admin API_URL=http://localhost/api/v1` 指向容器），会检查 H5 首页/商品详情/注册/购物车/结算页在 320/375/430px、商城与工单详情在 1280/768/375px 的横向溢出、重叠、弹窗高度、字段/按钮可见性并生成 `docs/verification/browser-verification.md` 与截图（含 H5 购物车、结算截图）。
+- 邮件行为由单测覆盖无配置失败、fake outbox、生产禁用 fake、SMTP 配置与错误脱敏；注册流程 E2E 使用 fake mailer 内存 sink 验证哈希存储、冷却、过期、尝试次数、重放、租户隔离与多租户同手机号安全登录。
 
 本地 Compose 数据库使用的账号仅用于开发，不可用于生产环境。
 

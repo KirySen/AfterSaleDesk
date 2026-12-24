@@ -1,0 +1,2 @@
+ALTER TABLE "Order"
+ADD COLUMN "shippingPhotoKeys" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];

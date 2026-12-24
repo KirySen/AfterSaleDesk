@@ -171,26 +171,25 @@ describe('customer ticket flow (e2e)', () => {
           })
           .expect(200),
         request(app.getHttpServer())
-          .post('/api/v1/customer/auth/login')
-          .send({ tenantId, phone: customerPhone, password })
+        .post('/api/v1/customer/auth/login')
+          .send({ phone: customerPhone, password })
           .expect(200),
         request(app.getHttpServer())
           .post('/api/v1/customer/auth/login')
-          .send({
-            tenantId,
-            phone: sameTenantOtherCustomerPhone,
-            password,
+        .send({
+          phone: sameTenantOtherCustomerPhone,
+          password,
           })
           .expect(200),
         request(app.getHttpServer())
           .post('/api/v1/customer/auth/login')
-          .send({
-            tenantId: otherTenantId,
-            phone: otherCustomerPhone,
-            password,
+        .send({
+          phone: otherCustomerPhone,
+          password,
           })
           .expect(200),
-      ]);
+    ]);
+    expect(customerLogin.body.customer).not.toHaveProperty('tenantId');
     adminToken = adminLogin.body.accessToken;
     agentToken = agentLogin.body.accessToken;
     customerToken = customerLogin.body.accessToken;
@@ -229,6 +228,19 @@ describe('customer ticket flow (e2e)', () => {
   });
 
   it('submits, processes, replies to, resolves and closes a customer ticket', async () => {
+    await request(app.getHttpServer())
+      .post('/api/v1/customer/auth/login')
+      .send({ tenantId, phone: customerPhone, password })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .get('/api/v1/customer/auth/me')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .expect(200)
+      .expect(({ body }) => {
+        expect(body).not.toHaveProperty('tenantId');
+      });
+
     const rotatedSession = await request(app.getHttpServer())
       .post('/api/v1/customer/auth/refresh')
       .send({ refreshToken: customerRefreshToken })

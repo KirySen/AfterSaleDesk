@@ -11,6 +11,7 @@ describe('resolveOnlineSalesState', () => {
       }),
     ).toEqual({
       enabled: false,
+      checkoutAvailable: false,
       reason: '当前版本仅支持商品展示与人工服务，线上交易能力未启用。',
     });
   });
@@ -42,6 +43,7 @@ describe('resolveOnlineSalesState', () => {
       runtimeFlag: 'true',
     });
     expect(state.enabled).toBe(true);
+    expect(state.checkoutAvailable).toBe(true);
     expect(state.reason).toContain('日本');
     expect(state.reason).toContain('LEGAL-2026-01');
   });

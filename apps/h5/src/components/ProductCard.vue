@@ -6,16 +6,33 @@ import {
 } from '../api';
 import ProductVisual from './ProductVisual.vue';
 
-const props = defineProps<{
-  product: StorefrontProduct;
-  favorite: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    product: StorefrontProduct;
+    favorite: boolean;
+    checkoutAvailable?: boolean;
+    learningMode?: boolean;
+  }>(),
+  { checkoutAvailable: false, learningMode: false },
+);
 
 const emit = defineEmits<{
   (event: 'view'): void;
   (event: 'favorite'): void;
   (event: 'consult'): void;
+  (event: 'add-to-cart'): void;
 }>();
+
+const purchasable = computed(
+  () =>
+    Boolean(props.product.id) &&
+    props.product.referencePrice !== null &&
+    props.product.referencePrice !== undefined &&
+    props.product.referencePrice !== '' &&
+    (props.product.onlineSaleEligible === true || props.learningMode) &&
+    props.product.availability !== 'SOLD_OUT' &&
+    props.product.availability !== 'INQUIRY',
+);
 
 const priceText = computed(() => {
   if (
@@ -103,24 +120,44 @@ const availabilityClass = computed(() => {
         {{ product.spec }}
       </p>
       <div class="product-card-price">
-        <small>参考展示价</small>
+        <small>
+          {{ checkoutAvailable && product.onlineSaleEligible ? '线上售价' : '参考展示价' }}
+        </small>
         <strong>{{ priceText }}</strong>
       </div>
       <div class="product-card-actions">
-        <button
-          type="button"
-          class="mini-button ghost"
-          @click="emit('view')"
-        >
-          查看详情
-        </button>
-        <button
-          type="button"
-          class="mini-button solid"
-          @click="emit('consult')"
-        >
-          咨询客服
-        </button>
+        <template v-if="checkoutAvailable && purchasable">
+          <button
+            type="button"
+            class="mini-button solid"
+            @click="emit('add-to-cart')"
+          >
+            加入购物车
+          </button>
+          <button
+            type="button"
+            class="mini-button ghost"
+            @click="emit('view')"
+          >
+            查看详情
+          </button>
+        </template>
+        <template v-else>
+          <button
+            type="button"
+            class="mini-button ghost"
+            @click="emit('view')"
+          >
+            查看详情
+          </button>
+          <button
+            type="button"
+            class="mini-button solid"
+            @click="emit('consult')"
+          >
+            咨询客服
+          </button>
+        </template>
       </div>
     </div>
   </article>

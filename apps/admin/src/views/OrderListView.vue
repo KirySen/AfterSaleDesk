@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { api, type Order, type Page } from '../api/http';
 import { orderStatusLabels } from '../labels';
+import { useAuthStore } from '../stores/auth';
 
 const router = useRouter();
+const auth = useAuthStore();
 const rows = ref<Order[]>([]);
 const loading = ref(false);
+const confirmingOrderId = ref<string | null>(null);
 const pagination = reactive({ page: 1, pageSize: 20, total: 0 });
 const filters = reactive({ keyword: '', status: '', source: '' });
 
@@ -48,6 +51,35 @@ function reset() {
   search();
 }
 
+async function confirmOrder(order: Order) {
+  try {
+    await ElMessageBox.confirm(
+      `确认已核对订单 ${order.orderNo} 的商品、金额与配送信息，并通知买家付款吗？`,
+      '客服确认订单',
+      {
+        confirmButtonText: '确认并通知付款',
+        cancelButtonText: '再检查一下',
+        type: 'warning',
+      },
+    );
+  } catch {
+    return;
+  }
+
+  confirmingOrderId.value = order.id;
+  try {
+    await api.post(
+      `/storefront-admin/orders/${encodeURIComponent(order.id)}/confirm`,
+    );
+    ElMessage.success('订单已确认，买家现在可以付款');
+    await load();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '订单确认失败');
+  } finally {
+    confirmingOrderId.value = null;
+  }
+}
+
 watch(() => pagination.page, load);
 onMounted(load);
 </script>
@@ -59,7 +91,7 @@ onMounted(load);
         ORDERS
       </p>
       <h1>订单中心</h1>
-      <p>查看 ERP 同步到本租户的订单与买家信息</p>
+      <p>查看 ERP 同步及品牌商城线上订单与买家信息</p>
     </div>
     <el-button
       :loading="loading"
@@ -95,7 +127,7 @@ onMounted(load);
       </el-select>
       <el-input
         v-model.trim="filters.source"
-        placeholder="来源（MOCK / HTTP）"
+        placeholder="来源（MOCK / HTTP / STOREFRONT / MANUAL）"
         clearable
         @keyup.enter="search"
       />
@@ -119,7 +151,7 @@ onMounted(load);
       v-loading="loading"
       :data="rows"
       row-key="id"
-      empty-text="暂无订单，请先在 ERP 连接中同步"
+      empty-text="暂无订单；可先在 ERP 连接中同步，或等待消费者在品牌商城下单"
       @row-click="(row: Order) => router.push(`/orders/${row.id}`)"
     >
       <el-table-column
@@ -183,13 +215,39 @@ onMounted(load);
       </el-table-column>
       <el-table-column
         label=""
-        width="80"
+        :width="['ADMIN', 'AGENT'].includes(auth.user?.role ?? '') ? 270 : 80"
         align="right"
       >
-        <template #default>
+        <template #default="{ row }">
+          <el-button
+            v-if="
+              ['ADMIN', 'AGENT'].includes(auth.user?.role ?? '') &&
+                row.source === 'STOREFRONT' &&
+                row.status === 'PENDING_CONFIRMATION'
+            "
+            link
+            type="primary"
+            :loading="confirmingOrderId === row.id"
+            @click.stop="confirmOrder(row)"
+          >
+            确认并通知付款
+          </el-button>
+          <el-button
+            v-if="
+              ['ADMIN', 'AGENT'].includes(auth.user?.role ?? '') &&
+                row.source === 'STOREFRONT' &&
+                row.status === 'PAID'
+            "
+            link
+            type="primary"
+            @click.stop="router.push(`/orders/${row.id}`)"
+          >
+            发货
+          </el-button>
           <el-button
             link
             type="primary"
+            @click.stop="router.push(`/orders/${row.id}`)"
           >
             查看 →
           </el-button>

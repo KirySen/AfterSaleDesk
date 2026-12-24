@@ -13,6 +13,7 @@ import { hash } from 'bcryptjs';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../src/common/database/prisma.service';
+import { ApiExceptionFilter } from '../src/common/filters/api-exception.filter';
 
 jest.setTimeout(30000);
 
@@ -30,13 +31,14 @@ describe('storefront catalog and compliance switch (e2e)', () => {
   let activeProductId: string;
   let featuredProductId: string;
   let crossTenantProductId: string;
+  let otherTenantCategoryId: string;
 
   const password = 'E2E-only-password-2026';
   const suffix = randomUUID().slice(0, 8);
 
   beforeAll(async () => {
     process.env.SLA_QUEUE_ENABLED = 'false';
-    delete process.env.STOREFRONT_ONLINE_SALES_ENABLED;
+    process.env.STOREFRONT_ONLINE_SALES_ENABLED = 'false';
     await ConfigModule.forRoot({ isGlobal: true });
     const testDatabaseUrl = process.env.TEST_DATABASE_URL;
     if (!testDatabaseUrl) {
@@ -65,6 +67,7 @@ describe('storefront catalog and compliance switch (e2e)', () => {
         transform: true,
       }),
     );
+    app.useGlobalFilters(new ApiExceptionFilter());
     await app.listen(0);
     prisma = app.get(PrismaService);
 
@@ -182,6 +185,7 @@ describe('storefront catalog and compliance switch (e2e)', () => {
         slug: 'other-category',
       },
     });
+    otherTenantCategoryId = otherTenantCategory.id;
     const crossTenantProduct = await prisma.product.create({
       data: {
         tenantId: otherTenantId,
@@ -254,7 +258,8 @@ describe('storefront catalog and compliance switch (e2e)', () => {
     const home = await request(app.getHttpServer())
       .get(`/api/v1/storefront/${tenantSlug}/home`)
       .expect(200);
-    expect(home.body.tenant).toMatchObject({ id: tenantId, slug: tenantSlug });
+    expect(home.body.tenant).toMatchObject({ name: 'E2E Storefront Tenant', slug: tenantSlug });
+    expect(home.body.tenant).not.toHaveProperty('id');
     expect(home.body.settings.brandName).toBe('E2E Storefront Tenant');
     expect(home.body.onlineSales).toMatchObject({
       enabled: false,
@@ -375,6 +380,16 @@ describe('storefront catalog and compliance switch (e2e)', () => {
       onlineSalesMarket: '测试市场',
       onlineSales: { enabled: false },
     });
+    const reloadedSettings = await request(app.getHttpServer())
+      .get('/api/v1/storefront-admin/settings')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(reloadedSettings.body).toMatchObject({
+      brandName: '山岚手作',
+      onlineSalesEnabled: true,
+      onlineSalesApprovalRef: 'LEGAL-2026-E2E',
+      onlineSalesMarket: '测试市场',
+    });
 
     const home = await request(app.getHttpServer())
       .get(`/api/v1/storefront/${tenantSlug}/home`)
@@ -408,11 +423,40 @@ describe('storefront catalog and compliance switch (e2e)', () => {
       .expect(201);
     const categoryId = categoryResponse.body.id as string;
 
-    await request(app.getHttpServer())
+    const duplicateCategory = await request(app.getHttpServer())
       .post('/api/v1/storefront-admin/categories')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ name: '重复标识', slug: 'accessories-e2e' })
       .expect(409);
+    expect(duplicateCategory.body).toMatchObject({
+      code: 'SLUG_ALREADY_EXISTS',
+    });
+
+    const updatedCategory = await request(app.getHttpServer())
+      .patch(`/api/v1/storefront-admin/categories/${categoryId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: '配件耗材更新',
+        slug: 'accessories-e2e-updated',
+        description: '更新后的配件展示',
+        sortOrder: 7,
+      })
+      .expect(200);
+    expect(updatedCategory.body).toMatchObject({
+      name: '配件耗材更新',
+      slug: 'accessories-e2e-updated',
+      description: '更新后的配件展示',
+      sortOrder: 7,
+    });
+
+    const duplicateCategoryPatch = await request(app.getHttpServer())
+      .patch(`/api/v1/storefront-admin/categories/${categoryId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ slug: 'handmade' })
+      .expect(409);
+    expect(duplicateCategoryPatch.body).toMatchObject({
+      code: 'SLUG_ALREADY_EXISTS',
+    });
 
     const productResponse = await request(app.getHttpServer())
       .post('/api/v1/storefront-admin/products')
@@ -439,7 +483,7 @@ describe('storefront catalog and compliance switch (e2e)', () => {
       isFeatured: true,
     });
 
-    await request(app.getHttpServer())
+    const duplicateProduct = await request(app.getHttpServer())
       .post('/api/v1/storefront-admin/products')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
@@ -449,6 +493,18 @@ describe('storefront catalog and compliance switch (e2e)', () => {
         description: '重复 slug',
       })
       .expect(409);
+    expect(duplicateProduct.body).toMatchObject({
+      code: 'SLUG_ALREADY_EXISTS',
+    });
+
+    const duplicateProductPatch = await request(app.getHttpServer())
+      .patch(`/api/v1/storefront-admin/products/${productId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ slug: `featured-product-${suffix}` })
+      .expect(409);
+    expect(duplicateProductPatch.body).toMatchObject({
+      code: 'SLUG_ALREADY_EXISTS',
+    });
 
     const updated = await request(app.getHttpServer())
       .patch(`/api/v1/storefront-admin/products/${productId}`)
@@ -460,9 +516,56 @@ describe('storefront catalog and compliance switch (e2e)', () => {
       isFeatured: false,
       availability: 'SOLD_OUT',
     });
+    const reloadedProduct = await request(app.getHttpServer())
+      .get('/api/v1/storefront-admin/products')
+      .query({ keyword: `new-product-${suffix}` })
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(reloadedProduct.body.items).toHaveLength(1);
+    expect(reloadedProduct.body.items[0]).toMatchObject({
+      id: productId,
+      isActive: false,
+      isFeatured: false,
+      availability: 'SOLD_OUT',
+    });
 
     await request(app.getHttpServer())
       .get(`/api/v1/storefront/${tenantSlug}/products/new-product-${suffix}`)
+      .expect(404);
+
+    await request(app.getHttpServer())
+      .patch(`/api/v1/storefront-admin/products/${crossTenantProductId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: '越权修改' })
+      .expect(404);
+    await request(app.getHttpServer())
+      .delete(`/api/v1/storefront-admin/products/${crossTenantProductId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(404);
+    await request(app.getHttpServer())
+      .patch(`/api/v1/storefront-admin/categories/${otherTenantCategoryId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: '越权修改分类' })
+      .expect(404);
+    await request(app.getHttpServer())
+      .delete(`/api/v1/storefront-admin/categories/${otherTenantCategoryId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(404);
+    const otherTenantAnnouncement = await prisma.storefrontAnnouncement.findFirstOrThrow(
+      { where: { tenantId: otherTenantId } },
+    );
+    await request(app.getHttpServer())
+      .patch(
+        `/api/v1/storefront-admin/announcements/${otherTenantAnnouncement.id}`,
+      )
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ title: '越权修改公告' })
+      .expect(404);
+    await request(app.getHttpServer())
+      .delete(
+        `/api/v1/storefront-admin/announcements/${otherTenantAnnouncement.id}`,
+      )
+      .set('Authorization', `Bearer ${adminToken}`)
       .expect(404);
 
     await request(app.getHttpServer())
@@ -480,21 +583,39 @@ describe('storefront catalog and compliance switch (e2e)', () => {
       productId,
     ]);
 
-    await request(app.getHttpServer())
+    const nonEmptyCategory = await request(app.getHttpServer())
       .delete(`/api/v1/storefront-admin/categories/${categoryId}`)
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(409);
+    expect(nonEmptyCategory.body).toMatchObject({
+      code: 'CATEGORY_HAS_PRODUCTS',
+    });
+    expect(String(nonEmptyCategory.body.message)).toContain('先移走或删除');
 
     const announcement = await request(app.getHttpServer())
       .post('/api/v1/storefront-admin/announcements')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ title: '新公告', content: '新公告内容', sortOrder: 9 })
       .expect(201);
-    await request(app.getHttpServer())
+    const updatedAnnouncement = await request(app.getHttpServer())
       .patch(`/api/v1/storefront-admin/announcements/${announcement.body.id}`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ title: '更新公告', isActive: false })
+      .send({ title: '更新公告', content: '更新后的公告内容', isActive: false })
       .expect(200);
+    expect(updatedAnnouncement.body).toMatchObject({
+      title: '更新公告',
+      content: '更新后的公告内容',
+      isActive: false,
+    });
+    const listedAnnouncements = await request(app.getHttpServer())
+      .get('/api/v1/storefront-admin/announcements')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(
+      listedAnnouncements.body.find(
+        (item: { id: string }) => item.id === announcement.body.id,
+      ),
+    ).toMatchObject({ title: '更新公告', content: '更新后的公告内容' });
     await request(app.getHttpServer())
       .delete(`/api/v1/storefront-admin/announcements/${announcement.body.id}`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -508,6 +629,31 @@ describe('storefront catalog and compliance switch (e2e)', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
 
+    const afterDeleteProducts = await request(app.getHttpServer())
+      .get('/api/v1/storefront-admin/products')
+      .query({ keyword: `new-product-${suffix}` })
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(afterDeleteProducts.body.items).toHaveLength(0);
+    const afterDeleteCategories = await request(app.getHttpServer())
+      .get('/api/v1/storefront-admin/categories')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(
+      afterDeleteCategories.body.some(
+        (item: { id: string }) => item.id === categoryId,
+      ),
+    ).toBe(false);
+    const afterDeleteAnnouncements = await request(app.getHttpServer())
+      .get('/api/v1/storefront-admin/announcements')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(
+      afterDeleteAnnouncements.body.some(
+        (item: { id: string }) => item.id === announcement.body.id,
+      ),
+    ).toBe(false);
+
     const audits = await prisma.auditLog.findMany({
       where: { tenantId, entityType: 'STOREFRONT' },
       orderBy: { createdAt: 'asc' },
@@ -517,9 +663,13 @@ describe('storefront catalog and compliance switch (e2e)', () => {
       expect.arrayContaining([
         'STOREFRONT_SETTINGS_UPDATED',
         'STOREFRONT_CATEGORY_CREATED',
+        'STOREFRONT_CATEGORY_UPDATED',
         'STOREFRONT_PRODUCT_CREATED',
         'STOREFRONT_PRODUCT_UPDATED',
+        'STOREFRONT_PRODUCT_DELETED',
         'STOREFRONT_ANNOUNCEMENT_CREATED',
+        'STOREFRONT_ANNOUNCEMENT_UPDATED',
+        'STOREFRONT_ANNOUNCEMENT_DELETED',
         'STOREFRONT_CATEGORY_DELETED',
       ]),
     );

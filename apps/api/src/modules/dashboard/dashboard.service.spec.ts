@@ -103,6 +103,7 @@ describe('DashboardService', () => {
         totalAmount: 1280.5,
         last7Days: 2,
         byStatus: {
+          PENDING_CONFIRMATION: 0,
           PENDING_PAYMENT: 0,
           PAID: 4,
           SHIPPED: 1,

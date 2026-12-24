@@ -1,9 +1,12 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsBoolean,
+  IsNumber,
   IsOptional,
   IsString,
+  Max,
   MaxLength,
+  Min,
   MinLength,
 } from 'class-validator';
 
@@ -73,5 +76,29 @@ export class UpdateStorefrontSettingsDto {
   @IsString()
   @MaxLength(80)
   onlineSalesMarket?: string;
+
+  @ApiPropertyOptional({ description: '统一运费（元）', minimum: 0 })
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999)
+  shippingFee?: number;
+
+  @ApiPropertyOptional({
+    description: '满额包邮门槛（元）；留空或 null 表示不启用满额包邮',
+    nullable: true,
+    minimum: 0,
+  })
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999)
+  freeShippingThreshold?: number | null;
+
+  @ApiPropertyOptional({ description: '配送与发货时效说明', maxLength: 300 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  shippingNotice?: string;
 }
 

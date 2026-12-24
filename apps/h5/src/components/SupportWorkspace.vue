@@ -11,6 +11,7 @@ import { io, type Socket } from 'socket.io-client';
 import {
   afterSaleStatusLabels,
   afterSaleTypeLabels,
+  ApiError,
   clearSession,
   customerApi,
   getRefreshToken,
@@ -32,13 +33,16 @@ export interface SupportDraft {
 }
 
 const props = defineProps<{
-  tenantId: string;
   draft: SupportDraft;
+  tenantRef: string;
+  brandName?: string;
 }>();
 
 const profile = ref<CustomerProfile | null>(null);
 const tickets = ref<CustomerTicket[]>([]);
 const orders = ref<CustomerOrder[]>([]);
+const selectedOrder = ref<CustomerOrder | null>(null);
+const orderDetailLoadingId = ref<string | null>(null);
 const selectedTicket = ref<CustomerTicket | null>(null);
 const attachmentUrls = ref<Record<string, string>>({});
 const previewAttachment = ref<{
@@ -54,23 +58,29 @@ const errorMessage = ref('');
 const successMessage = ref('');
 const reply = ref('');
 const uploadFileName = ref('');
-const loginForm = reactive({
-  tenantId: props.tenantId,
+const loginForm = reactive({ phone: '', password: '' });
+type AuthMode = 'login' | 'register';
+type RegisterField = 'email' | 'code' | 'phone' | 'password';
+const authMode = ref<AuthMode>('login');
+const registerForm = reactive({ email: '', code: '', phone: '', password: '' });
+const registerFieldErrors = reactive<Record<RegisterField, string>>({
+  email: '',
+  code: '',
   phone: '',
   password: '',
 });
+const emailCodeSending = ref(false);
+const registerSubmitting = ref(false);
+const resendCooldown = ref(0);
+let resendTimer: number | undefined;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE_PATTERN = /^\+?[0-9]{7,15}$/;
+const CODE_PATTERN = /^\d{6}$/;
 const createForm = reactive({ subject: '', description: '', orderId: '' });
 const pendingDraft = ref<SupportDraft | null>(null);
 if (props.draft.subject || props.draft.description) {
   pendingDraft.value = { ...props.draft };
 }
-
-watch(
-  () => props.tenantId,
-  (tenantId) => {
-    if (tenantId && !loginForm.tenantId) loginForm.tenantId = tenantId;
-  },
-);
 
 watch(
   () => props.draft.nonce,
@@ -103,6 +113,30 @@ function showError(error: unknown) {
 async function refreshOrders() {
   const result = await customerApi.orders();
   orders.value = result.items;
+  if (selectedOrder.value) {
+    const refreshed = result.items.find(
+      (order) => order.id === selectedOrder.value?.id,
+    );
+    if (refreshed) selectedOrder.value = { ...selectedOrder.value, ...refreshed };
+  }
+}
+
+async function toggleOrderDetails(orderId: string) {
+  if (orderDetailLoadingId.value) return;
+  if (selectedOrder.value?.id === orderId) {
+    selectedOrder.value = null;
+    return;
+  }
+  selectedOrder.value = null;
+  orderDetailLoadingId.value = orderId;
+  errorMessage.value = '';
+  try {
+    selectedOrder.value = await customerApi.order(orderId);
+  } catch (error) {
+    showError(error);
+  } finally {
+    orderDetailLoadingId.value = null;
+  }
 }
 
 async function refreshWorkspace(selectId?: string) {
@@ -238,14 +272,192 @@ watch(
   },
 );
 
+function clearRegisterFieldErrors() {
+  registerFieldErrors.email = '';
+  registerFieldErrors.code = '';
+  registerFieldErrors.phone = '';
+  registerFieldErrors.password = '';
+}
+
+function switchAuthMode(mode: AuthMode) {
+  if (authMode.value === mode) return;
+  authMode.value = mode;
+  errorMessage.value = '';
+  successMessage.value = '';
+  clearRegisterFieldErrors();
+}
+
+function startResendCooldown(seconds: number) {
+  if (resendTimer) window.clearInterval(resendTimer);
+  resendTimer = undefined;
+  resendCooldown.value = Math.max(0, Math.floor(seconds));
+  if (resendCooldown.value <= 0) return;
+  resendTimer = window.setInterval(() => {
+    resendCooldown.value = Math.max(0, resendCooldown.value - 1);
+    if (resendCooldown.value === 0 && resendTimer) {
+      window.clearInterval(resendTimer);
+      resendTimer = undefined;
+    }
+  }, 1000);
+}
+
+function mapRegisterError(error: unknown): {
+  field?: RegisterField;
+  message: string;
+} {
+  const code = error instanceof ApiError ? error.code : undefined;
+  const status = error instanceof ApiError ? error.status : 0;
+  if (code === 'EMAIL_ALREADY_REGISTERED') {
+    return {
+      field: 'email',
+      message: '该邮箱已在当前商城注册，请直接登录。',
+    };
+  }
+  if (code === 'EMAIL_CODE_COOLDOWN') {
+    return { field: 'email', message: '验证码发送过于频繁，请稍后再试。' };
+  }
+  if (
+    code === 'TOO_MANY_EMAIL_CODE_REQUESTS' ||
+    code === 'TOO_MANY_EMAIL_VERIFICATION_ATTEMPTS'
+  ) {
+    return { message: '操作过于频繁，请稍后再试。' };
+  }
+  if (code === 'EMAIL_CODE_EXPIRED') {
+    return { field: 'code', message: '邮箱验证码已过期，请重新获取。' };
+  }
+  if (code === 'EMAIL_CODE_ATTEMPTS_EXCEEDED') {
+    return { field: 'code', message: '验证码尝试次数过多，请重新获取。' };
+  }
+  if (code === 'EMAIL_CODE_INVALID') {
+    return { field: 'code', message: '邮箱验证码不正确或已使用。' };
+  }
+  if (code === 'ACCOUNT_ALREADY_EXISTS') {
+    return { message: '该手机号或邮箱已在当前商城注册，请直接登录。' };
+  }
+  if (code === 'MAIL_NOT_CONFIGURED') {
+    return {
+      message: '邮件服务尚未配置，暂时无法发送验证码，请联系人工客服。',
+    };
+  }
+  if (code === 'MAIL_DELIVERY_FAILED') {
+    return { message: '验证邮件发送失败，请稍后重试。' };
+  }
+  if (error instanceof TypeError || status === 0) {
+    return { message: '网络连接失败，请检查网络后重试。' };
+  }
+  const text =
+    error instanceof Error && error.message
+      ? error.message
+      : '操作失败，请稍后重试。';
+  if (status === 400) {
+    if (text.includes('邮箱')) return { field: 'email', message: text };
+    if (text.includes('验证码')) return { field: 'code', message: text };
+    if (text.includes('手机号')) return { field: 'phone', message: text };
+    if (text.includes('密码')) return { field: 'password', message: text };
+  }
+  return { message: text };
+}
+
+function validateRegisterForm() {
+  clearRegisterFieldErrors();
+  let valid = true;
+  if (!registerForm.email.trim() || !EMAIL_PATTERN.test(registerForm.email.trim())) {
+    registerFieldErrors.email = '请输入有效的邮箱地址';
+    valid = false;
+  }
+  if (!CODE_PATTERN.test(registerForm.code.trim())) {
+    registerFieldErrors.code = '请输入 6 位数字验证码';
+    valid = false;
+  }
+  if (!PHONE_PATTERN.test(registerForm.phone.trim())) {
+    registerFieldErrors.phone = '请输入 7-15 位手机号（可含 + 号）';
+    valid = false;
+  }
+  const password = registerForm.password;
+  if (
+    password.length < 8 ||
+    password.length > 72 ||
+    !/[A-Za-z]/.test(password) ||
+    !/\d/.test(password)
+  ) {
+    registerFieldErrors.password = '密码需为 8-72 位，且同时包含字母和数字';
+    valid = false;
+  }
+  return valid;
+}
+
+async function sendEmailCode() {
+  if (emailCodeSending.value || resendCooldown.value > 0) return;
+  errorMessage.value = '';
+  successMessage.value = '';
+  registerFieldErrors.email = '';
+  const email = registerForm.email.trim().toLowerCase();
+  if (!email || !EMAIL_PATTERN.test(email)) {
+    registerFieldErrors.email = '请输入有效的邮箱地址';
+    return;
+  }
+  emailCodeSending.value = true;
+  try {
+    const result = await customerApi.sendRegistrationCode(
+      props.tenantRef,
+      email,
+    );
+    const minutes = Math.max(1, Math.round(result.expiresInSeconds / 60));
+    successMessage.value = `验证码已发送至 ${email}，${minutes} 分钟内有效。`;
+    startResendCooldown(result.resendAfterSeconds);
+  } catch (error) {
+    const mapped = mapRegisterError(error);
+    if (mapped.field) registerFieldErrors[mapped.field] = mapped.message;
+    else errorMessage.value = mapped.message;
+  } finally {
+    emailCodeSending.value = false;
+  }
+}
+
+async function registerAccount() {
+  if (registerSubmitting.value) return;
+  errorMessage.value = '';
+  successMessage.value = '';
+  if (!validateRegisterForm()) return;
+  registerSubmitting.value = true;
+  try {
+    const result = await customerApi.register(props.tenantRef, {
+      email: registerForm.email.trim().toLowerCase(),
+      code: registerForm.code.trim(),
+      phone: registerForm.phone.trim(),
+      password: registerForm.password,
+    });
+    setSession(result.accessToken, result.refreshToken);
+    profile.value = result.customer;
+    registerForm.code = '';
+    registerForm.password = '';
+    successMessage.value = '注册成功，已自动登录。';
+    try {
+      await refreshWorkspace();
+      if (pendingDraft.value) {
+        applyDraft(pendingDraft.value);
+        pendingDraft.value = null;
+      }
+    } catch (error) {
+      showError(error);
+    }
+  } catch (error) {
+    const mapped = mapRegisterError(error);
+    if (mapped.field) registerFieldErrors[mapped.field] = mapped.message;
+    else errorMessage.value = mapped.message;
+  } finally {
+    registerSubmitting.value = false;
+  }
+}
+
 async function signIn() {
   busy.value = true;
   errorMessage.value = '';
+  successMessage.value = '';
   try {
     const result = await customerApi.login(loginForm);
     setSession(result.accessToken, result.refreshToken);
     profile.value = result.customer;
-    localStorage.setItem('aftersale.storefront.tenant', result.customer.tenantId);
     await refreshWorkspace();
     if (pendingDraft.value) {
       applyDraft(pendingDraft.value);
@@ -262,7 +474,6 @@ async function restoreSession() {
   if (!getToken()) return;
   try {
     profile.value = await customerApi.profile();
-    localStorage.setItem('aftersale.storefront.tenant', profile.value.tenantId);
     await refreshWorkspace();
     if (pendingDraft.value) {
       applyDraft(pendingDraft.value);
@@ -290,6 +501,77 @@ async function submitTicket() {
     await refreshWorkspace(ticket.id);
     await nextTick();
     detailCardRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (error) {
+    showError(error);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function confirmOrderReceipt(order: CustomerOrder) {
+  busy.value = true;
+  errorMessage.value = '';
+  try {
+    const completedOrder = await customerApi.confirmReceipt(
+      props.tenantRef,
+      order.id,
+    );
+    successMessage.value = '已确认收货，订单已完成';
+    selectedOrder.value = completedOrder;
+    await refreshOrders();
+  } catch (error) {
+    showError(error);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function payOrder(order: CustomerOrder) {
+  busy.value = true;
+  errorMessage.value = '';
+  try {
+    const intent = await customerApi.createPayment(props.tenantRef, order.id);
+    if (intent.gateway.driver === 'alipay') {
+      if (!intent.gateway.checkoutUrl) {
+        throw new Error('暂时无法获取支付宝收银台地址，请刷新后重试');
+      }
+      window.location.assign(intent.gateway.checkoutUrl);
+      return;
+    }
+    const result = await customerApi.confirmPayment(
+      props.tenantRef,
+      order.id,
+      intent.payment.id,
+      'SUCCESS',
+    );
+    selectedOrder.value = result.order;
+    if (result.success) {
+      successMessage.value =
+        intent.gateway.driver === 'mock'
+          ? '模拟支付成功，订单已付款'
+          : '支付成功，订单已付款';
+    } else {
+      showError(new Error(result.message || '支付未完成，请重试'));
+    }
+    await refreshOrders();
+  } catch (error) {
+    showError(error);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function cancelOrder(order: CustomerOrder) {
+  if (!window.confirm('确定取消这笔订单吗？')) return;
+  busy.value = true;
+  errorMessage.value = '';
+  try {
+    selectedOrder.value = await customerApi.cancelOrder(
+      props.tenantRef,
+      order.id,
+    );
+    successMessage.value = '订单已取消';
+    await refreshOrders();
   } catch (error) {
     showError(error);
   } finally {
@@ -396,6 +678,7 @@ async function signOut() {
     profile.value = null;
     tickets.value = [];
     orders.value = [];
+    selectedOrder.value = null;
     selectedTicket.value = null;
     pendingDraft.value = null;
   }
@@ -411,9 +694,38 @@ function formatDate(value: string, withTime = false) {
   ).format(date);
 }
 
+function formatOrderAmount(value: string | number, currency: string) {
+  const amount = Number(value);
+  const formatted = Number.isFinite(amount)
+    ? amount.toLocaleString('zh-CN', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })
+    : String(value);
+  return `${currency} ${formatted}`;
+}
+
+function paymentStatusLabel(status: string) {
+  const labels: Record<string, string> = {
+    PENDING: '处理中',
+    PAID: '支付成功',
+    FAILED: '支付失败',
+    CANCELLED: '已关闭',
+    REFUNDED: '已退款',
+  };
+  return labels[status] ?? status;
+}
+
+function paymentProviderLabel(provider: string) {
+  if (provider.toLowerCase() === 'mock') return '模拟支付';
+  if (provider.toLowerCase() === 'alipay') return '支付宝';
+  return provider;
+}
+
 onMounted(restoreSession);
 onBeforeUnmount(() => {
   ticketSocket?.disconnect();
+  if (resendTimer) window.clearInterval(resendTimer);
   for (const url of Object.values(attachmentUrls.value)) URL.revokeObjectURL(url);
 });
 </script>
@@ -438,25 +750,39 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <form
+        v-if="authMode === 'login'"
         class="card login-card"
         @submit.prevent="signIn"
       >
+        <div
+          class="auth-tabs"
+          role="tablist"
+          aria-label="会员账户入口"
+        >
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="authMode === 'login'"
+            :class="{ active: authMode === 'login' }"
+          >
+            登录
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="false"
+            @click="switchAuthMode('register')"
+          >
+            邮箱注册
+          </button>
+        </div>
         <div class="card-heading">
           <p class="eyebrow">
             SIGN IN
           </p>
           <h2>登录会员服务</h2>
-          <p>使用商户提供的商户 ID、手机号和密码继续</p>
+          <p>使用注册手机号和密码继续，系统会自动匹配您的账户</p>
         </div>
-        <label>
-          商户 ID
-          <input
-            v-model.trim="loginForm.tenantId"
-            autocomplete="organization"
-            required
-            placeholder="输入商户提供的 ID"
-          >
-        </label>
         <label>
           手机号
           <input
@@ -480,6 +806,7 @@ onBeforeUnmount(() => {
         <p
           v-if="errorMessage"
           class="notice error"
+          role="alert"
         >
           {{ errorMessage }}
         </p>
@@ -496,6 +823,173 @@ onBeforeUnmount(() => {
           {{ busy ? '正在登录…' : '登录' }}
           <span aria-hidden="true">→</span>
         </button>
+        <p class="auth-switch">
+          还没有账户？
+          <button
+            type="button"
+            class="text-link"
+            @click="switchAuthMode('register')"
+          >
+            用邮箱注册
+          </button>
+        </p>
+      </form>
+
+      <form
+        v-else
+        class="card login-card register-card"
+        @submit.prevent="registerAccount"
+      >
+        <div
+          class="auth-tabs"
+          role="tablist"
+          aria-label="会员账户入口"
+        >
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="false"
+            @click="switchAuthMode('login')"
+          >
+            登录
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="true"
+            :class="{ active: authMode === 'register' }"
+          >
+            邮箱注册
+          </button>
+        </div>
+        <div class="card-heading">
+          <p class="eyebrow">
+            CREATE ACCOUNT
+          </p>
+          <h2>注册会员账户</h2>
+          <p>
+            注册到当前商城「{{ brandName || '本品牌商城' }}」，手机号用于后续手机号 + 密码登录
+          </p>
+        </div>
+        <label>
+          邮箱
+          <input
+            v-model.trim="registerForm.email"
+            type="email"
+            autocomplete="email"
+            inputmode="email"
+            maxlength="254"
+            required
+            placeholder="name@example.com"
+            :aria-invalid="Boolean(registerFieldErrors.email)"
+          >
+          <span
+            v-if="registerFieldErrors.email"
+            class="field-error"
+            role="alert"
+          >{{ registerFieldErrors.email }}</span>
+        </label>
+        <label>
+          邮箱验证码
+          <span class="code-row">
+            <input
+              v-model.trim="registerForm.code"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              maxlength="6"
+              pattern="[0-9]*"
+              required
+              placeholder="6 位数字验证码"
+              :aria-invalid="Boolean(registerFieldErrors.code)"
+            >
+            <button
+              type="button"
+              class="code-button"
+              :disabled="emailCodeSending || resendCooldown > 0"
+              @click="sendEmailCode"
+            >
+              <template v-if="emailCodeSending">
+                发送中…
+              </template>
+              <template v-else-if="resendCooldown > 0">
+                {{ resendCooldown }}s 后重发
+              </template>
+              <template v-else>
+                获取验证码
+              </template>
+            </button>
+          </span>
+          <span
+            v-if="registerFieldErrors.code"
+            class="field-error"
+            role="alert"
+          >{{ registerFieldErrors.code }}</span>
+        </label>
+        <label>
+          手机号
+          <input
+            v-model.trim="registerForm.phone"
+            type="tel"
+            autocomplete="tel"
+            inputmode="tel"
+            maxlength="20"
+            required
+            placeholder="用于注册后手机号 + 密码登录"
+            :aria-invalid="Boolean(registerFieldErrors.phone)"
+          >
+          <span
+            v-if="registerFieldErrors.phone"
+            class="field-error"
+            role="alert"
+          >{{ registerFieldErrors.phone }}</span>
+        </label>
+        <label>
+          设置密码
+          <input
+            v-model="registerForm.password"
+            type="password"
+            autocomplete="new-password"
+            maxlength="72"
+            required
+            placeholder="8-72 位，同时包含字母和数字"
+            :aria-invalid="Boolean(registerFieldErrors.password)"
+          >
+          <span
+            v-if="registerFieldErrors.password"
+            class="field-error"
+            role="alert"
+          >{{ registerFieldErrors.password }}</span>
+        </label>
+        <p
+          v-if="errorMessage"
+          class="notice error"
+          role="alert"
+        >
+          {{ errorMessage }}
+        </p>
+        <p
+          v-if="successMessage"
+          class="notice success"
+        >
+          {{ successMessage }}
+        </p>
+        <button
+          class="button primary full"
+          :disabled="registerSubmitting"
+        >
+          {{ registerSubmitting ? '正在注册…' : '验证并注册' }}
+          <span aria-hidden="true">→</span>
+        </button>
+        <p class="auth-switch">
+          已有账户？
+          <button
+            type="button"
+            class="text-link"
+            @click="switchAuthMode('login')"
+          >
+            用手机号登录
+          </button>
+        </p>
       </form>
     </section>
 
@@ -618,35 +1112,200 @@ onBeforeUnmount(() => {
                 :key="order.id"
                 class="order-row"
               >
-                <div class="order-row-heading">
-                  <strong>{{ order.orderNo }}</strong>
-                  <span class="status">{{ orderStatusLabels[order.status] }}</span>
-                </div>
-                <small>
-                  {{ formatDate(order.placedAt) }} · {{ order.currency }} {{ order.amount }}
-                  <template v-if="order.logisticsSummary"> · {{ order.logisticsSummary }}</template>
-                </small>
-                <div class="order-items">
-                  <span
-                    v-for="item in order.items"
-                    :key="item.id"
-                  >
-                    {{ item.title }} × {{ item.quantity }}
+                <button
+                  type="button"
+                  class="order-detail-trigger"
+                  :disabled="Boolean(orderDetailLoadingId)"
+                  :aria-expanded="selectedOrder?.id === order.id"
+                  :aria-label="`${selectedOrder?.id === order.id ? '收起' : '查看'}订单 ${order.orderNo} 详情`"
+                  @click="toggleOrderDetails(order.id)"
+                >
+                  <span class="order-detail-trigger-main">
+                    <span class="order-row-heading">
+                      <strong>{{ order.orderNo }}</strong>
+                      <span class="status">{{ orderStatusLabels[order.status] }}</span>
+                    </span>
+                    <small>
+                      {{ formatDate(order.placedAt) }} · {{ formatOrderAmount(order.amount, order.currency) }}
+                      <template v-if="order.logisticsSummary"> · {{ order.logisticsSummary }}</template>
+                    </small>
+                    <span class="order-items">
+                      <span
+                        v-for="item in order.items"
+                        :key="item.id"
+                      >
+                        {{ item.title }} × {{ item.quantity }}
+                      </span>
+                    </span>
                   </span>
-                </div>
+                  <span class="order-detail-link">
+                    <span class="order-detail-link-label">
+                      {{ orderDetailLoadingId === order.id ? '加载中…' : selectedOrder?.id === order.id ? '收起详情' : '查看详情' }}
+                    </span>
+                    <span
+                      class="order-detail-chevron"
+                      :class="{ expanded: selectedOrder?.id === order.id }"
+                      aria-hidden="true"
+                    />
+                  </span>
+                </button>
                 <div
                   v-if="order.tickets?.length"
                   class="order-ticket-hint"
                 >
                   已关联 {{ order.tickets.length }} 条售后记录
                 </div>
-                <button
-                  type="button"
-                  class="mini-button solid order-action"
-                  @click="startAfterSale(order)"
+                <section
+                  v-if="selectedOrder?.id === order.id"
+                  class="order-detail-panel"
+                  :aria-label="`订单 ${selectedOrder.orderNo} 详情`"
                 >
-                  申请售后 / 咨询
-                </button>
+                  <div class="order-detail-panel-heading">
+                    <div>
+                      <p class="eyebrow">
+                        ORDER DETAILS
+                      </p>
+                      <h3>订单详情</h3>
+                    </div>
+                    <span class="status">{{ orderStatusLabels[selectedOrder.status] }}</span>
+                  </div>
+                  <div class="order-detail-meta">
+                    <span>订单编号</span>
+                    <strong>{{ selectedOrder.orderNo }}</strong>
+                    <span>下单时间</span>
+                    <strong>{{ formatDate(selectedOrder.placedAt, true) }}</strong>
+                  </div>
+
+                  <div class="order-detail-section">
+                    <h4>商品清单</h4>
+                    <div
+                      v-for="item in selectedOrder.items"
+                      :key="item.id"
+                      class="order-detail-item"
+                    >
+                      <div>
+                        <strong>{{ item.title }}</strong>
+                        <small v-if="item.sku">SKU：{{ item.sku }}</small>
+                        <small>单价 {{ formatOrderAmount(item.unitAmount, selectedOrder.currency) }} × {{ item.quantity }}</small>
+                      </div>
+                      <strong>{{ formatOrderAmount(Number(item.unitAmount) * item.quantity, selectedOrder.currency) }}</strong>
+                    </div>
+                    <div class="order-detail-totals">
+                      <div>
+                        <span>商品小计</span>
+                        <span>{{ formatOrderAmount(selectedOrder.subtotalAmount ?? selectedOrder.amount, selectedOrder.currency) }}</span>
+                      </div>
+                      <div>
+                        <span>配送费</span>
+                        <span>{{ Number(selectedOrder.shippingFee ?? 0) > 0 ? formatOrderAmount(selectedOrder.shippingFee ?? 0, selectedOrder.currency) : '包邮' }}</span>
+                      </div>
+                      <div class="order-detail-total">
+                        <strong>实付款</strong>
+                        <strong>{{ formatOrderAmount(selectedOrder.amount, selectedOrder.currency) }}</strong>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="order-detail-section">
+                    <h4>收货信息</h4>
+                    <div class="order-detail-address">
+                      <strong>{{ selectedOrder.shippingName || '—' }} · {{ selectedOrder.shippingPhone || '—' }}</strong>
+                      <p>{{ selectedOrder.shippingAddress || '暂无收货地址' }}</p>
+                    </div>
+                  </div>
+
+                  <div
+                    v-if="selectedOrder.shippingCarrier || selectedOrder.shippingTrackingNo || selectedOrder.shippedAt"
+                    class="order-detail-section"
+                  >
+                    <h4>配送信息</h4>
+                    <div class="order-detail-meta">
+                      <span>物流公司</span>
+                      <strong>{{ selectedOrder.shippingCarrier || '—' }}</strong>
+                      <span>物流单号</span>
+                      <strong>{{ selectedOrder.shippingTrackingNo || '—' }}</strong>
+                      <template v-if="selectedOrder.shippedAt">
+                        <span>发货时间</span>
+                        <strong>{{ formatDate(selectedOrder.shippedAt, true) }}</strong>
+                      </template>
+                    </div>
+                  </div>
+
+                  <div
+                    v-if="selectedOrder.payments?.length"
+                    class="order-detail-section"
+                  >
+                    <h4>支付记录</h4>
+                    <div
+                      v-for="payment in selectedOrder.payments"
+                      :key="payment.id"
+                      class="order-detail-payment"
+                    >
+                      <div>
+                        <strong>{{ paymentProviderLabel(payment.provider) }} · {{ paymentStatusLabel(payment.status) }}</strong>
+                        <small>{{ formatDate(payment.createdAt, true) }}</small>
+                        <small v-if="payment.failureReason">{{ payment.failureReason }}</small>
+                        <small v-if="payment.refundedAt">退款时间：{{ formatDate(payment.refundedAt, true) }}</small>
+                      </div>
+                      <strong>{{ formatOrderAmount(payment.amount, payment.currency) }}</strong>
+                    </div>
+                  </div>
+
+                  <div
+                    v-if="selectedOrder.completedAt"
+                    class="order-detail-completed"
+                  >
+                    完成时间：{{ formatDate(selectedOrder.completedAt, true) }}
+                  </div>
+                  <div class="order-detail-actions">
+                    <button
+                      v-if="selectedOrder.status === 'SHIPPED'"
+                      type="button"
+                      class="mini-button ghost"
+                      :disabled="busy"
+                      @click="confirmOrderReceipt(selectedOrder)"
+                    >
+                      确认收货
+                    </button>
+                    <template
+                      v-if="
+                        selectedOrder.status === 'PENDING_CONFIRMATION' ||
+                          selectedOrder.status === 'PENDING_PAYMENT'
+                      "
+                    >
+                      <p
+                        v-if="selectedOrder.status === 'PENDING_CONFIRMATION'"
+                        class="order-confirmation-note"
+                      >
+                        等待客服确认订单，确认后即可付款。
+                      </p>
+                      <button
+                        v-if="selectedOrder.status === 'PENDING_PAYMENT'"
+                        type="button"
+                        class="mini-button solid"
+                        :disabled="busy"
+                        @click="payOrder(selectedOrder)"
+                      >
+                        前往付款
+                      </button>
+                      <button
+                        type="button"
+                        class="mini-button ghost"
+                        :disabled="busy"
+                        @click="cancelOrder(selectedOrder)"
+                      >
+                        取消订单
+                      </button>
+                    </template>
+                    <button
+                      type="button"
+                      class="mini-button solid"
+                      @click="startAfterSale(selectedOrder)"
+                    >
+                      申请售后 / 咨询
+                    </button>
+                  </div>
+                </section>
               </div>
             </div>
             <p

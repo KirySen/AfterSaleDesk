@@ -12,7 +12,7 @@ jest.mock('bcryptjs', () => ({
 }));
 
 describe('CustomerAuthService', () => {
-  const findFirst = jest.fn();
+  const findMany = jest.fn();
   const signAsync = jest.fn();
   const decode = jest.fn();
   const findRefresh = jest.fn();
@@ -38,7 +38,7 @@ describe('CustomerAuthService', () => {
     createRefresh.mockResolvedValue({});
     service = new CustomerAuthService(
       {
-        customer: { findFirst },
+        customer: { findMany },
         customerRefreshToken: {
           findUnique: findRefresh,
           updateMany: revokeRefresh,
@@ -55,23 +55,27 @@ describe('CustomerAuthService', () => {
         consume: consumeRateLimit,
         reset: resetRateLimit,
       } as never,
+      { send: jest.fn() } as never,
+      {
+        consume: jest.fn(),
+        reset: jest.fn(),
+      } as never,
     );
     signAsync.mockResolvedValue('customer-token');
     decode.mockReturnValue({ iat: 100, exp: 1000 });
   });
 
-  it('creates a customer-only token after tenant-scoped password validation', async () => {
-    findFirst.mockResolvedValue({
+  it('creates a customer-only token after matching phone and password to one tenant account', async () => {
+    findMany.mockResolvedValue([{
       id: 'customer-1',
       tenantId: 'tenant-1',
       name: 'Customer',
       phone: '+15555550100',
       passwordHash: 'password-hash',
-    });
+    }]);
     (compare as jest.Mock).mockResolvedValue(true);
 
     const session = await service.login({
-      tenantId: 'tenant-1',
       phone: '+15555550100',
       password: 'valid-customer-password',
     });
@@ -79,8 +83,9 @@ describe('CustomerAuthService', () => {
     expect(session).toMatchObject({
       accessToken: 'customer-token',
       refreshToken: expect.any(String),
-      customer: { id: 'customer-1', tenantId: 'tenant-1' },
+      customer: { id: 'customer-1', name: 'Customer', phone: '+15555550100' },
     });
+    expect(session.customer).not.toHaveProperty('tenantId');
     expect(createRefresh).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -98,26 +103,53 @@ describe('CustomerAuthService', () => {
     });
     expect(consumeRateLimit).toHaveBeenCalledWith(
       'customer',
-      'tenant-1:+15555550100',
+      '+15555550100',
     );
     expect(resetRateLimit).toHaveBeenCalledWith(
       'customer',
-      'tenant-1:+15555550100',
+      '+15555550100',
     );
   });
 
   it('rejects unknown customers without revealing account existence', async () => {
-    findFirst.mockResolvedValue(null);
+    findMany.mockResolvedValue([]);
     (compare as jest.Mock).mockResolvedValue(false);
 
     await expect(
       service.login({
-        tenantId: 'tenant-1',
         phone: '+15555550100',
         password: 'valid-customer-password',
       }),
     ).rejects.toThrow(UnauthorizedException);
     expect(compare).toHaveBeenCalled();
+    expect(signAsync).not.toHaveBeenCalled();
+  });
+
+  it('rejects a phone and password that match more than one tenant account', async () => {
+    findMany.mockResolvedValue([
+      {
+        id: 'customer-1',
+        tenantId: 'tenant-1',
+        name: 'Customer One',
+        phone: '+15555550100',
+        passwordHash: 'password-hash-1',
+      },
+      {
+        id: 'customer-2',
+        tenantId: 'tenant-2',
+        name: 'Customer Two',
+        phone: '+15555550100',
+        passwordHash: 'password-hash-2',
+      },
+    ]);
+    (compare as jest.Mock).mockResolvedValue(true);
+
+    await expect(
+      service.login({
+        phone: '+15555550100',
+        password: 'valid-customer-password',
+      }),
+    ).rejects.toThrow(UnauthorizedException);
     expect(signAsync).not.toHaveBeenCalled();
   });
 

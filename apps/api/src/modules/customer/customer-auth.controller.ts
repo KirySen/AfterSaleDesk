@@ -27,7 +27,7 @@ export class CustomerAuthController {
 
   @Post('login')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: '消费者使用租户 ID、手机号和密码登录' })
+  @ApiOperation({ summary: '消费者使用手机号和密码登录，由服务端匹配所属商户' })
   @ApiOkResponse({ description: '返回独立的消费者 JWT 和刷新令牌' })
   login(@Body() input: CustomerLoginDto) {
     return this.authService.login(input);
@@ -52,6 +52,10 @@ export class CustomerAuthController {
   @ApiOperation({ summary: '读取当前消费者资料' })
   @UseGuards(CustomerAuthGuard)
   me(@CurrentCustomer() customer: AuthenticatedCustomer) {
-    return customer;
+    return {
+      id: customer.id,
+      name: customer.name,
+      phone: customer.phone,
+    };
   }
 }

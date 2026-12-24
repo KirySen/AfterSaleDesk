@@ -17,6 +17,7 @@ import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/database/prisma.service';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { resolveOnlineSalesState } from './domain/online-sales-gate';
+import { isStorefrontLearningMode } from './domain/storefront-learning-mode';
 import { CreateAnnouncementDto, UpdateAnnouncementDto } from './dto/announcement.dto';
 import {
   CreateProductCategoryDto,
@@ -112,11 +113,30 @@ export class StorefrontService {
     onlineSalesApprovalRef: string | null;
     onlineSalesMarket: string | null;
   }) {
-    return resolveOnlineSalesState({
+    const state = resolveOnlineSalesState({
       enabled: setting.onlineSalesEnabled,
       approvalRef: setting.onlineSalesApprovalRef,
       market: setting.onlineSalesMarket,
       runtimeFlag: this.config.get<string>('STOREFRONT_ONLINE_SALES_ENABLED'),
+    });
+    if (!this.learningModeEnabled()) return state;
+    return {
+      enabled: true,
+      checkoutAvailable: true,
+      reason: '本地个人学习模式：允许练习购物流程，付款仅为模拟，不会真实扣款。',
+    };
+  }
+
+  private learningModeEnabled() {
+    const paymentDriver = (
+      this.config.get<string>('PAYMENT_DRIVER') ?? 'mock'
+    )
+      .trim()
+      .toLowerCase();
+    return isStorefrontLearningMode({
+      nodeEnv: this.config.get<string>('NODE_ENV'),
+      configured: this.config.get<string>('STOREFRONT_LEARNING_MODE'),
+      paymentDriver,
     });
   }
 
@@ -129,12 +149,15 @@ export class StorefrontService {
       tagline: '手卷烟丝与配件的自有品牌精选',
       heroBadge: '自有品牌精选',
       heroTitle: '把喜欢的风味，留给慢下来的时刻。',
-      heroSubtitle: '浏览商品资料、了解规格与参考价，需要协助时随时联系人工客服。',
-      serviceNotice: '当前为商品展示模式，不提供在线下单、支付或配送承诺。',
+      heroSubtitle: '浏览商品资料、加入购物车下单，需要协助时随时联系人工客服。',
+      serviceNotice: '支持在线下单、模拟支付与配送；商品资料与价格以结算页为准。',
       serviceHours: '每日 09:00 - 21:00',
       onlineSalesEnabled: false,
       onlineSalesApprovalRef: null,
       onlineSalesMarket: null,
+      shippingFee: new Prisma.Decimal('12.00'),
+      freeShippingThreshold: new Prisma.Decimal('199.00'),
+      shippingNotice: '下单后 48 小时内发货，发货后可在订单详情查看物流单号。',
     };
   }
 
@@ -152,6 +175,9 @@ export class StorefrontService {
       | 'onlineSalesEnabled'
       | 'onlineSalesApprovalRef'
       | 'onlineSalesMarket'
+      | 'shippingFee'
+      | 'freeShippingThreshold'
+      | 'shippingNotice'
     >,
   ) {
     return {
@@ -163,6 +189,9 @@ export class StorefrontService {
       heroSubtitle: setting.heroSubtitle,
       serviceNotice: setting.serviceNotice,
       serviceHours: setting.serviceHours,
+      shippingFee: setting.shippingFee,
+      freeShippingThreshold: setting.freeShippingThreshold,
+      shippingNotice: setting.shippingNotice,
     };
   }
 
@@ -172,11 +201,15 @@ export class StorefrontService {
     onlineSalesMarket: string | null;
   }) {
     const state = this.onlineSalesState(setting);
+    const learningMode = this.learningModeEnabled();
     return {
       enabled: state.enabled,
-      checkoutAvailable: false,
-      message: state.enabled
-        ? '已记录目标市场合规结论；当前版本仍未开放在线下单。'
+      checkoutAvailable: state.checkoutAvailable,
+      learningMode,
+      message: learningMode
+        ? state.reason
+        : state.enabled
+        ? '线上交易已开放，支持购物车、下单、模拟支付与配送。'
         : state.reason,
     };
   }
@@ -195,6 +228,10 @@ export class StorefrontService {
       onlineSalesEnabled: setting.onlineSalesEnabled,
       onlineSalesApprovalRef: setting.onlineSalesApprovalRef,
       onlineSalesMarket: setting.onlineSalesMarket,
+      learningMode: this.learningModeEnabled(),
+      shippingFee: setting.shippingFee,
+      freeShippingThreshold: setting.freeShippingThreshold,
+      shippingNotice: setting.shippingNotice,
       onlineSales: state,
       updatedAt: setting.updatedAt,
     };
@@ -213,6 +250,7 @@ export class StorefrontService {
       referencePrice: product.referencePrice,
       currency: product.currency,
       availability: product.availability,
+      onlineSaleEligible: product.onlineSaleEligible,
       imageUrl: product.imageUrl,
       gallery: normalizeStringArray(product.gallery),
       tags: normalizeStringArray(product.tags),
@@ -303,8 +341,15 @@ export class StorefrontService {
       const hot = hotProducts.map((product) => this.presentPublicProduct(product));
 
       return {
-        tenant,
+        tenant: { name: tenant.name, slug: tenant.slug },
         settings: presentedSetting,
+        paymentDriver:
+          (this.config.get<string>('PAYMENT_DRIVER') ?? 'mock')
+            .trim()
+            .toLowerCase() === 'alipay'
+            ? 'alipay'
+            : 'mock',
+        learningMode: this.learningModeEnabled(),
         onlineSales: this.presentPublicOnlineSales(setting),
         announcements: announcements.map((item) =>
           this.presentAnnouncement(item),
@@ -467,6 +512,22 @@ export class StorefrontService {
         ...(input.serviceHours !== undefined
           ? { serviceHours: input.serviceHours.trim() }
           : {}),
+        ...(input.shippingFee !== undefined
+          ? { shippingFee: new Prisma.Decimal(input.shippingFee.toFixed(2)) }
+          : {}),
+        ...(input.freeShippingThreshold !== undefined
+          ? {
+              freeShippingThreshold:
+                input.freeShippingThreshold === null
+                  ? null
+                  : new Prisma.Decimal(
+                      input.freeShippingThreshold.toFixed(2),
+                    ),
+            }
+          : {}),
+        ...(input.shippingNotice !== undefined
+          ? { shippingNotice: input.shippingNotice.trim() }
+          : {}),
         onlineSalesEnabled: nextEnabled,
         onlineSalesApprovalRef: nextApprovalRef,
         onlineSalesMarket: nextMarket,
@@ -513,7 +574,7 @@ export class StorefrontService {
       });
       return category;
     } catch (error) {
-      this.rethrowUnique(error, 'Category slug already exists');
+      this.rethrowUnique(error, 'SLUG_ALREADY_EXISTS', '分类 Slug 已存在，请更换后重试');
       throw error;
     }
   }
@@ -547,7 +608,7 @@ export class StorefrontService {
       });
       return category;
     } catch (error) {
-      this.rethrowUnique(error, 'Category slug already exists');
+      this.rethrowUnique(error, 'SLUG_ALREADY_EXISTS', '分类 Slug 已存在，请更换后重试');
       throw error;
     }
   }
@@ -558,9 +619,10 @@ export class StorefrontService {
       where: { tenantId: actor.tenantId, categoryId: existing.id },
     });
     if (productCount > 0) {
-      throw new ConflictException(
-        'Category still has products; move or delete them first',
-      );
+      throw new ConflictException({
+        code: 'CATEGORY_HAS_PRODUCTS',
+        message: '该分类下仍有商品，请先移走或删除这些商品后再删除分类',
+      });
     }
     await this.prisma.productCategory.delete({ where: { id: existing.id } });
     await this.writeAudit(actor, 'STOREFRONT_CATEGORY_DELETED', existing.id, {
@@ -639,6 +701,7 @@ export class StorefrontService {
               : new Prisma.Decimal(input.referencePrice.toFixed(2)),
           currency: input.currency?.trim().toUpperCase() || 'CNY',
           availability: input.availability ?? 'IN_STOCK',
+          onlineSaleEligible: input.onlineSaleEligible ?? false,
           imageUrl: normalizeOptionalText(input.imageUrl) ?? null,
           gallery: normalizeStringList(input.gallery) ?? [],
           tags: normalizeStringList(input.tags) ?? [],
@@ -654,7 +717,7 @@ export class StorefrontService {
       });
       return { ...product, gallery: normalizeStringArray(product.gallery), tags: normalizeStringArray(product.tags) };
     } catch (error) {
-      this.rethrowUnique(error, 'Product slug already exists');
+      this.rethrowUnique(error, 'SLUG_ALREADY_EXISTS', '商品 Slug 已存在，请更换后重试');
       throw error;
     }
   }
@@ -706,6 +769,9 @@ export class StorefrontService {
           ...(input.availability !== undefined
             ? { availability: input.availability }
             : {}),
+          ...(input.onlineSaleEligible !== undefined
+            ? { onlineSaleEligible: input.onlineSaleEligible }
+            : {}),
           ...(input.imageUrl !== undefined
             ? { imageUrl: normalizeOptionalText(input.imageUrl) }
             : {}),
@@ -731,7 +797,7 @@ export class StorefrontService {
       });
       return { ...product, gallery: normalizeStringArray(product.gallery), tags: normalizeStringArray(product.tags) };
     } catch (error) {
-      this.rethrowUnique(error, 'Product slug already exists');
+      this.rethrowUnique(error, 'SLUG_ALREADY_EXISTS', '商品 Slug 已存在，请更换后重试');
       throw error;
     }
   }
@@ -847,7 +913,7 @@ export class StorefrontService {
     const category = await this.prisma.productCategory.findFirst({
       where: { id: categoryId, tenantId },
     });
-    if (!category) throw new BadRequestException('Category not found in this tenant');
+    if (!category) throw new NotFoundException('Category not found');
     return category;
   }
 
@@ -867,12 +933,16 @@ export class StorefrontService {
     return announcement;
   }
 
-  private rethrowUnique(error: unknown, message: string): void {
+  private rethrowUnique(
+    error: unknown,
+    code: string,
+    message: string,
+  ): void {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
       error.code === 'P2002'
     ) {
-      throw new ConflictException(message);
+      throw new ConflictException({ code, message });
     }
   }
 
