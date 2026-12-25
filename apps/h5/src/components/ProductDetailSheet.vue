@@ -48,6 +48,25 @@ const purchasable = computed(
     props.product.availability !== 'INQUIRY',
 );
 
+const purchaseBlockedReason = computed(() => {
+  if (!props.checkoutAvailable) return '商城线上交易总开关未开放';
+  if (!props.product.onlineSaleEligible && !props.learningMode) {
+    return '商品尚未获准线上销售';
+  }
+  if (
+    props.product.referencePrice === null ||
+    props.product.referencePrice === undefined ||
+    props.product.referencePrice === ''
+  ) {
+    return '尚未设置参考售价';
+  }
+  if (props.product.availability === 'SOLD_OUT') return '商品暂时售罄';
+  if (props.product.availability === 'INQUIRY') {
+    return '当前仅支持咨询，暂不可加购';
+  }
+  return '';
+});
+
 const gallery = computed(() => {
   const urls = [
     props.product.imageUrl,
@@ -137,14 +156,20 @@ const priceText = computed(() => {
             <div>
               <small>{{ checkoutAvailable && product.onlineSaleEligible ? '线上售价' : '参考展示价' }}</small>
               <strong>{{ priceText }}</strong>
+              <small
+                v-if="purchaseBlockedReason"
+                class="purchase-blocked-reason"
+              >
+                {{ purchaseBlockedReason }}
+              </small>
             </div>
             <span class="compliance-pill">
               {{
-                checkoutAvailable && (product.onlineSaleEligible || learningMode)
+                purchasable
                   ? learningMode
                     ? '学习模式 · 模拟购买'
                     : '可线上购买'
-                  : '展示咨询 · 暂不可下单'
+                  : '暂不可下单'
               }}
             </span>
           </div>

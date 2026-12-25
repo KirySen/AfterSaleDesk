@@ -157,7 +157,7 @@ export class StorefrontService {
       onlineSalesMarket: null,
       shippingFee: new Prisma.Decimal('12.00'),
       freeShippingThreshold: new Prisma.Decimal('199.00'),
-      shippingNotice: '下单后 48 小时内发货，发货后可在订单详情查看物流单号。',
+      shippingNotice: '下单后 48 小时内发货，发货后可在订单详情查询物流轨迹。',
     };
   }
 
@@ -377,11 +377,43 @@ export class StorefrontService {
     });
   }
 
+  async listCategoryBrands(tenantRef: string, categorySlug: string) {
+    const tenant = await this.resolveTenant(tenantRef);
+    return this.prisma.withTenant(tenant.id, async () => {
+      const category = await this.prisma.productCategory.findFirst({
+        where: {
+          tenantId: tenant.id,
+          slug: categorySlug,
+          isActive: true,
+        },
+        select: { id: true },
+      });
+      if (!category) return [];
+
+      const rows = await this.prisma.product.findMany({
+        where: {
+          tenantId: tenant.id,
+          categoryId: category.id,
+          isActive: true,
+          brand: { not: null },
+        },
+        select: { brand: true },
+        distinct: ['brand'],
+        orderBy: { brand: 'asc' },
+      });
+      return rows
+        .map((row) => row.brand?.trim() ?? '')
+        .filter((brand) => brand.length > 0)
+        .sort((left, right) => left.localeCompare(right, 'zh-CN'));
+    });
+  }
+
   async listProducts(tenantRef: string, query: ListStorefrontProductsDto) {
     const tenant = await this.resolveTenant(tenantRef);
     return this.prisma.withTenant(tenant.id, async () => {
       const keyword = query.keyword?.trim();
       const categorySlug = query.category?.trim();
+      const brand = query.brand?.trim();
       const where: Prisma.ProductWhereInput = {
         tenantId: tenant.id,
         isActive: true,
@@ -402,6 +434,7 @@ export class StorefrontService {
               ],
             }
           : {}),
+        ...(brand ? { brand: { equals: brand, mode: 'insensitive' as const } } : {}),
       };
       const page = query.page ?? 1;
       const pageSize = query.pageSize ?? 12;

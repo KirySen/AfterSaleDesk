@@ -34,6 +34,25 @@ const purchasable = computed(
     props.product.availability !== 'INQUIRY',
 );
 
+const purchaseBlockedReason = computed(() => {
+  if (!props.checkoutAvailable) return '商城线上交易总开关未开放';
+  if (!props.product.onlineSaleEligible && !props.learningMode) {
+    return '商品尚未获准线上销售';
+  }
+  if (
+    props.product.referencePrice === null ||
+    props.product.referencePrice === undefined ||
+    props.product.referencePrice === ''
+  ) {
+    return '尚未设置参考售价';
+  }
+  if (props.product.availability === 'SOLD_OUT') return '商品暂时售罄';
+  if (props.product.availability === 'INQUIRY') {
+    return '当前仅支持咨询，暂不可加购';
+  }
+  return '';
+});
+
 const priceText = computed(() => {
   if (
     props.product.referencePrice === null ||
@@ -125,6 +144,12 @@ const availabilityClass = computed(() => {
         </small>
         <strong>{{ priceText }}</strong>
       </div>
+      <small
+        v-if="purchaseBlockedReason"
+        class="product-purchase-hint"
+      >
+        {{ purchaseBlockedReason }}
+      </small>
       <div class="product-card-actions">
         <template v-if="checkoutAvailable && purchasable">
           <button

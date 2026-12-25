@@ -59,7 +59,7 @@ test('consumer uses cart, checks out, pays and confirms receipt in H5', async ({
       onlineSalesMarket: '本地演示环境',
       shippingFee: 12,
       freeShippingThreshold: 199,
-      shippingNotice: '下单后 48 小时内发货，发货后可在订单详情查看物流单号。',
+      shippingNotice: '下单后 48 小时内发货，发货后可在订单详情查询物流轨迹。',
     },
   });
   expect(settings.ok()).toBeTruthy();
@@ -105,6 +105,49 @@ test('consumer uses cart, checks out, pays and confirms receipt in H5', async ({
     await page.getByPlaceholder('输入登录密码').fill(customerPassword);
     await page.locator('.login-card .button.primary').click();
     await expect(page.locator('.workspace')).toBeVisible();
+    await page.route('**/api/v1/customer/ai/faq', async (route) => {
+      const requestBody = route.request().postDataJSON() as {
+        question?: string;
+      };
+      if (requestBody.question?.includes('暂不可用')) {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            code: 'AI_NOT_CONFIGURED',
+            message: 'FAQ service unavailable',
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          answer: '签收后七天内可提交退货申请 [1]。',
+          citations: [
+            {
+              index: 1,
+              id: 'faq-policy-1',
+              title: '退货与退款政策',
+            },
+          ],
+          model: 'test-model',
+        }),
+      });
+    });
+    await page
+      .getByLabel('您想了解什么？')
+      .fill('签收后怎么申请退货？');
+    await page.getByRole('button', { name: '获取自助建议' }).click();
+    const faqAnswer = page.getByRole('region', { name: '自助问答结果' });
+    await expect(faqAnswer).toContainText('签收后七天内可提交退货申请');
+    await expect(faqAnswer).toContainText('[1] 退货与退款政策');
+    await page.getByLabel('您想了解什么？').fill('暂不可用的问题');
+    await page.getByRole('button', { name: '获取自助建议' }).click();
+    await expect(page.locator('.faq-card').getByRole('alert')).toContainText(
+      '暂时无法获取自助答案',
+    );
 
     await page.locator('.bottom-nav button', { hasText: '首页' }).click();
     await expect(page.locator('.hero-card')).toBeVisible();
@@ -155,6 +198,7 @@ test('consumer uses cart, checks out, pays and confirms receipt in H5', async ({
     )
       .replace('ORDER', '')
       .trim();
+    expect(orderNo).toMatch(/^\d+$/);
     const ordersResponse = await request.get(
       `/api/v1/orders?keyword=${encodeURIComponent(orderNo)}`,
       { headers: adminHeaders },
@@ -236,6 +280,30 @@ test('consumer uses cart, checks out, pays and confirms receipt in H5', async ({
     await expect(orderDetail).toContainText('上海市浦东新区测试路 100 号');
     await expect(orderDetail).toContainText('SF-UI-001');
     await expect(orderDetail).toContainText('模拟支付');
+    await page.route('**/customer/orders/*/tracking', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          carrier: '顺丰',
+          trackingNo: 'SF-UI-001',
+          state: '0',
+          events: [
+            {
+              time: '2026-12-24 10:00:00',
+              context: '快件已到达派送网点',
+              location: '上海市',
+              status: '在途',
+            },
+          ],
+        }),
+      }),
+    );
+    await orderDetail.getByRole('button', { name: '查询物流轨迹' }).click();
+    await expect(orderDetail.locator('.tracking-events')).toContainText(
+      '快件已到达派送网点',
+    );
+    await expect(orderDetail).toContainText('运输中');
     expect(
       await orderDetail.evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
     ).toBeTruthy();

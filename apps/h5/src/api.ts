@@ -191,6 +191,28 @@ export interface CustomerOrder {
   }>;
 }
 
+export interface CustomerOrderTracking {
+  carrier: string;
+  trackingNo: string;
+  state: string | null;
+  events: Array<{
+    time: string;
+    context: string;
+    location: string | null;
+    status: string | null;
+  }>;
+}
+
+export interface CustomerFaqAnswer {
+  answer: string;
+  citations: Array<{
+    index: number;
+    id: string;
+    title: string;
+  }>;
+  model: string | null;
+}
+
 export interface CustomerAfterSaleEvent {
   id: string;
   actorType: string;
@@ -408,6 +430,13 @@ export const customerApi = {
     return request<CustomerProfile>('/customer/auth/me');
   },
 
+  askFaq(question: string) {
+    return request<CustomerFaqAnswer>('/customer/ai/faq', {
+      method: 'POST',
+      body: JSON.stringify({ question }),
+    });
+  },
+
   cart(tenantRef: string) {
     return request<StorefrontCart>(
       `/storefront/${encodeURIComponent(tenantRef)}/customer/cart`,
@@ -572,6 +601,12 @@ export const customerApi = {
     );
   },
 
+  orderTracking(tenantRef: string, orderId: string) {
+    return request<CustomerOrderTracking>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/orders/${encodeURIComponent(orderId)}/tracking`,
+    );
+  },
+
   ticket(id: string) {
     return request<CustomerTicket>(`/customer/tickets/${encodeURIComponent(id)}`);
   },
@@ -649,15 +684,28 @@ export const storefrontApi = {
 
   products(
     tenantRef: string,
-    query: { category?: string; keyword?: string; page?: number; pageSize?: number } = {},
+    query: {
+      category?: string;
+      keyword?: string;
+      brand?: string;
+      page?: number;
+      pageSize?: number;
+    } = {},
   ) {
     const search = new URLSearchParams();
     if (query.category) search.set('category', query.category);
     if (query.keyword) search.set('keyword', query.keyword);
+    if (query.brand) search.set('brand', query.brand);
     search.set('page', String(query.page ?? 1));
     search.set('pageSize', String(query.pageSize ?? 12));
     return request<Page<StorefrontProduct>>(
       `/storefront/${encodeURIComponent(tenantRef)}/products?${search}`,
+    );
+  },
+
+  categoryBrands(tenantRef: string, categorySlug: string) {
+    return request<string[]>(
+      `/storefront/${encodeURIComponent(tenantRef)}/categories/${encodeURIComponent(categorySlug)}/brands`,
     );
   },
 

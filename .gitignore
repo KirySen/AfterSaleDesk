@@ -9,3 +9,5 @@ backups
 uploads
 test-results
 playwright-report
+/imports/asuka-leaf/images/
+/imports/asuka-leaf/.import-progress.json*

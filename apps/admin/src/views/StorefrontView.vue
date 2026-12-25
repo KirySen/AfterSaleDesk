@@ -76,6 +76,9 @@ const productPagination = reactive({ page: 1, pageSize: 20, total: 0 });
 const productFilters = reactive({ keyword: '', categoryId: '', status: '' });
 const productDialog = ref(false);
 const productSaving = ref(false);
+const productImageUploading = ref(false);
+const productImageInput = ref<HTMLInputElement | null>(null);
+const productImageUploadMode = ref<'main' | 'gallery'>('main');
 const productFormError = ref('');
 const productRowsBusy = reactive<Record<string, boolean>>({});
 const editingProductId = ref<string | null>(null);
@@ -98,6 +101,26 @@ const productForm = reactive({
   isFeatured: false,
   isActive: true,
   sortOrder: 0,
+});
+const productCartBlockers = computed(() => {
+  const blockers: string[] = [];
+  if (!productForm.isActive) blockers.push('商品当前已下架');
+  if (!settings.learningMode && !productForm.onlineSaleEligible) {
+    blockers.push('未获准线上销售');
+  }
+  const price = String(productForm.referencePrice ?? '').trim();
+  if (!price || !Number.isFinite(Number(price)) || Number(price) < 0) {
+    blockers.push('尚未设置有效的参考售价');
+  }
+  if (productForm.availability === 'INQUIRY') {
+    blockers.push('展示状态为“咨询可选”');
+  } else if (productForm.availability === 'SOLD_OUT') {
+    blockers.push('展示状态为“暂时售罄”');
+  }
+  if (!settings.onlineSales.checkoutAvailable) {
+    blockers.push('商城线上交易总开关未开放');
+  }
+  return blockers;
 });
 
 const announcements = ref<StorefrontAnnouncement[]>([]);
@@ -427,7 +450,53 @@ function openProductDialog(product?: StorefrontProductRecord) {
   productForm.isActive = product?.isActive ?? true;
   productForm.sortOrder = product?.sortOrder ?? 0;
   productFormError.value = '';
+  productImageUploadMode.value = 'main';
   productDialog.value = true;
+}
+
+function chooseProductImages(mode: 'main' | 'gallery') {
+  productImageUploadMode.value = mode;
+  productImageInput.value?.click();
+}
+
+async function uploadProductImages(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const files = Array.from(input.files ?? []);
+  input.value = '';
+  if (!files.length) return;
+
+  const gallery = productForm.gallery
+    .split(/\n|,/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (gallery.length + files.length > 12) {
+    ElMessage.warning('商品图集最多保存 12 张图片');
+    return;
+  }
+
+  productImageUploading.value = true;
+  try {
+    for (const [index, file] of files.entries()) {
+      const form = new FormData();
+      form.append('file', file);
+      const uploaded = await api.upload<{ url: string }>(
+        '/storefront-admin/products/images',
+        form,
+      );
+      if (productImageUploadMode.value === 'main' && index === 0) {
+        productForm.imageUrl = uploaded.url;
+      }
+      if (!gallery.includes(uploaded.url)) gallery.push(uploaded.url);
+    }
+    productForm.gallery = gallery.join('\n');
+    ElMessage.success(`已上传 ${files.length} 张商品图片`);
+  } catch (error) {
+    const message = formatActionError(error, '商品图片上传失败');
+    productFormError.value = message;
+    ElMessage.error(message);
+  } finally {
+    productImageUploading.value = false;
+  }
 }
 
 async function saveProduct() {
@@ -1338,6 +1407,46 @@ onMounted(async () => {
           />
         </el-form-item>
         <el-form-item
+          label="上传商品图片"
+          class="span-2"
+        >
+          <div class="storefront-product-image-upload">
+            <input
+              ref="productImageInput"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              multiple
+              hidden
+              @change="uploadProductImages"
+            >
+            <el-button
+              :loading="productImageUploading"
+              :disabled="productImageUploading"
+              @click="chooseProductImages('main')"
+            >
+              上传并设为主图
+            </el-button>
+            <el-button
+              :loading="productImageUploading"
+              :disabled="productImageUploading"
+              @click="chooseProductImages('gallery')"
+            >
+              仅添加到图集
+            </el-button>
+            <span class="storefront-form-hint">JPEG、PNG、WebP，单张最大 5 MB。主图上传会替换当前主图；图集上传不会替换主图。</span>
+            <div
+              v-if="productForm.imageUrl"
+              class="storefront-product-image-preview"
+            >
+              <img
+                :src="productForm.imageUrl"
+                alt="商品主图预览"
+              >
+              <span>主图预览</span>
+            </div>
+          </div>
+        </el-form-item>
+        <el-form-item
           label="主图 URL"
           class="span-2"
         >
@@ -1368,8 +1477,16 @@ onMounted(async () => {
         <el-form-item label="获准线上销售（非烟草）">
           <el-switch v-model="productForm.onlineSaleEligible" />
           <small class="storefront-form-hint">
-            仅对已确认属于非烟草且获准线上销售的商品开启；默认关闭。
+            此开关不会自动改变商品展示状态或价格；上传主图也不会解锁加购。
           </small>
+          <el-alert
+            :title="productCartBlockers.length
+              ? `暂不可加入购物车：${productCartBlockers.join('、')}`
+              : '当前商品条件已满足加购要求。'"
+            :type="productCartBlockers.length ? 'warning' : 'success'"
+            :closable="false"
+            show-icon
+          />
         </el-form-item>
         <el-form-item label="首页精选">
           <el-switch v-model="productForm.isFeatured" />
@@ -1552,6 +1669,30 @@ onMounted(async () => {
   line-height: 1.7;
 }
 .storefront-form-error { margin-bottom: 14px; }
+.storefront-product-image-upload {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.storefront-product-image-upload .storefront-form-hint {
+  margin-left: 0;
+  max-width: 430px;
+}
+.storefront-product-image-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #667085;
+  font-size: 11px;
+}
+.storefront-product-image-preview img {
+  width: 56px;
+  height: 56px;
+  border: 1px solid #e4e7ec;
+  border-radius: 8px;
+  object-fit: cover;
+}
 .storefront-form-hint {
   display: block;
   margin-left: 8px;

@@ -27,6 +27,7 @@ import {
   UpdateCartItemDto,
 } from './dto/commerce.dto';
 import { StorefrontCommerceService } from './storefront-commerce.service';
+import { StorefrontTrackingService } from './storefront-tracking.service';
 
 @Controller('storefront/:tenantRef/customer')
 @ApiTags('Storefront Commerce')
@@ -35,6 +36,7 @@ import { StorefrontCommerceService } from './storefront-commerce.service';
 export class StorefrontCommerceController {
   constructor(
     private readonly commerceService: StorefrontCommerceService,
+    private readonly trackingService: StorefrontTrackingService,
   ) {}
 
   @Get('cart')
@@ -170,5 +172,20 @@ export class StorefrontCommerceController {
     @Param('orderId') orderId: string,
   ) {
     return this.commerceService.confirmReceipt(tenantRef, customer, orderId);
+  }
+
+  @Get('orders/:orderId/tracking')
+  @ApiOperation({ summary: '查询当前消费者本人已发货订单的物流轨迹' })
+  @ApiOkResponse({ description: '返回物流公司、运单号、状态及轨迹节点' })
+  getOrderTracking(
+    @Param('tenantRef') tenantRef: string,
+    @Param('orderId') orderId: string,
+    @CurrentCustomer() customer: AuthenticatedCustomer,
+  ) {
+    return this.trackingService.getOrderTracking(
+      tenantRef,
+      customer,
+      orderId,
+    );
   }
 }

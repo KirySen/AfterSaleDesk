@@ -152,7 +152,7 @@ async function seedStorefront(tenantId: string) {
       shippingFee: 12,
       freeShippingThreshold: 199,
       shippingNotice:
-        '下单后 48 小时内发货，发货后可在订单详情查看物流单号。',
+        '下单后 48 小时内发货，发货后可在订单详情查询物流轨迹。',
     },
     update: {},
   });
@@ -178,6 +178,13 @@ async function seedStorefront(tenantId: string) {
       icon: '斗',
       description: '烟斗与品鉴相关器具展示。',
       sortOrder: 3,
+    },
+    {
+      slug: 'demo-cart-items',
+      name: '购物车测试商品',
+      icon: '测',
+      description: '非烟草演示商品，仅用于本地商城购物车和模拟结算测试。',
+      sortOrder: 999,
     },
   ];
   const categoryIds = new Map<string, string>();
@@ -370,6 +377,104 @@ async function seedStorefront(tenantId: string) {
     });
   }
 
+  const cartTestProducts = [
+    {
+      slug: 'demo-cart-canvas-pouch',
+      name: '测试商品 · 帆布收纳袋',
+      subtitle: '本地购物车流程演示商品',
+      brand: '演示品牌 A',
+      spec: '单只装',
+      referencePrice: 1,
+      sortOrder: 1,
+    },
+    {
+      slug: 'demo-cart-travel-mug',
+      name: '测试商品 · 随行杯',
+      subtitle: '本地结算流程演示商品',
+      brand: '演示品牌 B',
+      spec: '350 ml',
+      referencePrice: 2,
+      sortOrder: 2,
+    },
+    {
+      slug: 'demo-cart-notebook',
+      name: '测试商品 · 记事本',
+      subtitle: '本地订单履约流程演示商品',
+      brand: '演示品牌 C',
+      spec: 'A6 / 1 本',
+      referencePrice: 3,
+      sortOrder: 3,
+    },
+  ];
+  const demoCategoryId = categoryIds.get('demo-cart-items');
+  if (!demoCategoryId) throw new Error('Demo cart category was not created');
+  for (const item of cartTestProducts) {
+    await prisma.product.upsert({
+      where: { tenantId_slug: { tenantId, slug: item.slug } },
+      create: {
+        tenantId,
+        categoryId: demoCategoryId,
+        ...item,
+        description:
+          '明确标记的非烟草演示商品，仅用于本地商城购物车、模拟结算与履约测试，不用于实际销售或发货。',
+        currency: 'CNY',
+        availability: ProductAvailability.IN_STOCK,
+        onlineSaleEligible: true,
+        tags: ['非烟草', '测试商品'],
+        isFeatured: false,
+        isActive: true,
+      },
+      update: {
+        categoryId: demoCategoryId,
+        name: item.name,
+        subtitle: item.subtitle,
+        brand: item.brand,
+        spec: item.spec,
+        referencePrice: item.referencePrice,
+        description:
+          '明确标记的非烟草演示商品，仅用于本地商城购物车、模拟结算与履约测试，不用于实际销售或发货。',
+        currency: 'CNY',
+        availability: ProductAvailability.IN_STOCK,
+        onlineSaleEligible: true,
+        tags: ['非烟草', '测试商品'],
+        isFeatured: false,
+        isActive: true,
+        sortOrder: item.sortOrder,
+      },
+    });
+  }
+
+  const hasImportedAsukaCatalog = await prisma.product.count({
+    where: { tenantId, slug: { startsWith: 'asuka-leaf-' } },
+  });
+  if (hasImportedAsukaCatalog > 0) {
+    await prisma.product.updateMany({
+      where: {
+        tenantId,
+        slug: {
+          in: [
+            'morning-mist-cut',
+            'pine-wind-blend',
+            'valley-citrus-cut',
+            'classic-fine-cut',
+            'rolling-paper-set',
+            'plant-filter-tips',
+            'carry-case',
+            'briar-bent-pipe',
+          ],
+        },
+      },
+      data: { isActive: false, isFeatured: false },
+    });
+    await prisma.productCategory.updateMany({
+      where: {
+        tenantId,
+        slug: { in: ['hand-rolling-tobacco', 'accessories', 'pipes'] },
+      },
+      data: { isActive: false },
+    });
+  }
+
   const announcements = [
     {
       title: '商品展示说明',
@@ -417,7 +522,7 @@ async function seedStorefront(tenantId: string) {
   }
 
   console.log(
-    `Seeded storefront catalog for tenant ${tenantId} (${categories.length} categories, ${products.length} products)`,
+    `Seeded storefront catalog for tenant ${tenantId} (${categories.length} categories, ${products.length + cartTestProducts.length} products)`,
   );
 }
 

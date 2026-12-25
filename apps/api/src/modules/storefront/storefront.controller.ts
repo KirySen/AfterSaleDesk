@@ -27,6 +27,15 @@ export class StorefrontController {
     return this.storefrontService.listCategories(tenantRef);
   }
 
+  @Get('categories/:categorySlug/brands')
+  @ApiOperation({ summary: '获取指定分类下可用的商品品牌筛选项' })
+  categoryBrands(
+    @Param('tenantRef') tenantRef: string,
+    @Param('categorySlug') categorySlug: string,
+  ) {
+    return this.storefrontService.listCategoryBrands(tenantRef, categorySlug);
+  }
+
   @Get('products')
   @ApiOperation({ summary: '分页查询已上架商品，支持分类与关键词筛选' })
   products(

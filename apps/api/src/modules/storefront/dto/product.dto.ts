@@ -262,6 +262,12 @@ export class ListStorefrontProductsDto {
   @MaxLength(100)
   keyword?: string;
 
+  @ApiPropertyOptional({ description: '商品品牌；通常与分类筛选组合使用' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  brand?: string;
+
   @ApiPropertyOptional({ minimum: 1, default: 1 })
   @IsOptional()
   @Type(() => Number)

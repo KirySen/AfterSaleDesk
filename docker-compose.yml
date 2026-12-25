@@ -59,6 +59,7 @@ services:
       PAYMENT_DRIVER: ${PAYMENT_DRIVER:-mock}
       MAIL_DRIVER: ${MAIL_DRIVER:-}
       MAIL_FROM: ${MAIL_FROM:-}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-山岚手作}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_SECURE: ${SMTP_SECURE:-}
@@ -71,6 +72,9 @@ services:
       EMAIL_CODE_TTL_SECONDS: ${EMAIL_CODE_TTL_SECONDS:-600}
       EMAIL_CODE_COOLDOWN_SECONDS: ${EMAIL_CODE_COOLDOWN_SECONDS:-60}
       EMAIL_CODE_MAX_ATTEMPTS: ${EMAIL_CODE_MAX_ATTEMPTS:-5}
+      KUAIDI100_CUSTOMER: ${KUAIDI100_CUSTOMER:-}
+      KUAIDI100_KEY: ${KUAIDI100_KEY:-}
+      STOREFRONT_MEDIA_DIR: ${STOREFRONT_MEDIA_DIR:-/workspace/imports/asuka-leaf/images}
       SEED_TENANT_SLUG: ${SEED_TENANT_SLUG:-demo-store}
       SEED_TENANT_NAME: ${SEED_TENANT_NAME:-演示商户}
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@example.com}
@@ -82,6 +86,7 @@ services:
       SEED_CUSTOMER_PASSWORD: ${SEED_CUSTOMER_PASSWORD:-}
     volumes:
       - ./uploads:/workspace/apps/api/uploads
+      - ./imports/asuka-leaf/images:/workspace/imports/asuka-leaf/images
     depends_on:
       migrate:
         condition: service_completed_successfully

@@ -13,7 +13,9 @@ import { StorefrontAdminController } from './storefront-admin.controller';
 import { StorefrontCommerceController } from './storefront-commerce.controller';
 import { StorefrontCommerceService } from './storefront-commerce.service';
 import { StorefrontController } from './storefront.controller';
+import { StorefrontMediaController } from './storefront-media.controller';
 import { StorefrontService } from './storefront.service';
+import { StorefrontTrackingService } from './storefront-tracking.service';
 
 @Module({
   imports: [AuthModule],
@@ -23,10 +25,12 @@ import { StorefrontService } from './storefront.service';
     StorefrontAdminOrderController,
     StorefrontCommerceController,
     StorefrontAlipayNotificationController,
+    StorefrontMediaController,
   ],
   providers: [
     StorefrontService,
     StorefrontCommerceService,
+    StorefrontTrackingService,
     CustomerAuthGuard,
     {
       provide: PAYMENT_GATEWAY,

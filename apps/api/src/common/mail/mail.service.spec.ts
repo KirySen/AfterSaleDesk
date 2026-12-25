@@ -94,6 +94,7 @@ describe('MailService', () => {
         SMTP_PORT: '465',
         SMTP_USER: 'smtp-user',
         SMTP_PASSWORD: 'smtp-password',
+        MAIL_FROM_NAME: '山岚手作',
         MAIL_FROM: 'noreply@example.test',
       }),
     );
@@ -110,7 +111,7 @@ describe('MailService', () => {
     );
     expect(sendMail).toHaveBeenCalledWith(
       expect.objectContaining({
-        from: 'noreply@example.test',
+        from: { name: '山岚手作', address: 'noreply@example.test' },
         to: message.to,
         subject: message.subject,
         text: message.text,

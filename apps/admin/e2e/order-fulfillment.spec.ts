@@ -61,7 +61,7 @@ test('admin ships and refunds a storefront online order from order detail', asyn
       onlineSalesMarket: '本地演示环境',
       shippingFee: 12,
       freeShippingThreshold: 199,
-      shippingNotice: '下单后 48 小时内发货，发货后可在订单详情查看物流单号。',
+      shippingNotice: '下单后 48 小时内发货，发货后可在订单详情查询物流轨迹。',
     },
   });
   expect(settings.ok()).toBeTruthy();

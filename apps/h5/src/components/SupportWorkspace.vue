@@ -20,6 +20,8 @@ import {
   setSession,
   ticketStatusLabels,
   type CustomerOrder,
+  type CustomerOrderTracking,
+  type CustomerFaqAnswer,
   type CustomerProfile,
   type CustomerTicket,
   type TicketAttachment,
@@ -43,6 +45,16 @@ const tickets = ref<CustomerTicket[]>([]);
 const orders = ref<CustomerOrder[]>([]);
 const selectedOrder = ref<CustomerOrder | null>(null);
 const orderDetailLoadingId = ref<string | null>(null);
+const orderTracking = ref<{
+  orderId: string;
+  data: CustomerOrderTracking;
+} | null>(null);
+const trackingLoading = ref(false);
+const trackingError = ref('');
+const faqQuestion = ref('');
+const faqAnswer = ref<CustomerFaqAnswer | null>(null);
+const faqLoading = ref(false);
+const faqError = ref('');
 const selectedTicket = ref<CustomerTicket | null>(null);
 const attachmentUrls = ref<Record<string, string>>({});
 const previewAttachment = ref<{
@@ -125,9 +137,13 @@ async function toggleOrderDetails(orderId: string) {
   if (orderDetailLoadingId.value) return;
   if (selectedOrder.value?.id === orderId) {
     selectedOrder.value = null;
+    orderTracking.value = null;
+    trackingError.value = '';
     return;
   }
   selectedOrder.value = null;
+  orderTracking.value = null;
+  trackingError.value = '';
   orderDetailLoadingId.value = orderId;
   errorMessage.value = '';
   try {
@@ -137,6 +153,67 @@ async function toggleOrderDetails(orderId: string) {
   } finally {
     orderDetailLoadingId.value = null;
   }
+}
+
+async function queryOrderTracking(order: CustomerOrder) {
+  if (trackingLoading.value) return;
+  trackingLoading.value = true;
+  trackingError.value = '';
+  try {
+    orderTracking.value = {
+      orderId: order.id,
+      data: await customerApi.orderTracking(props.tenantRef, order.id),
+    };
+  } catch (error) {
+    orderTracking.value = null;
+    trackingError.value =
+      error instanceof Error ? error.message : '物流轨迹查询失败，请稍后重试';
+  } finally {
+    trackingLoading.value = false;
+  }
+}
+
+async function askFaq() {
+  const question = faqQuestion.value.trim();
+  if (!question || faqLoading.value) return;
+  const sessionToken = getToken();
+  if (!sessionToken) return;
+
+  faqLoading.value = true;
+  faqError.value = '';
+  faqAnswer.value = null;
+  try {
+    const result = await customerApi.askFaq(question);
+    if (sessionToken !== getToken()) return;
+    faqAnswer.value = result;
+  } catch {
+    if (sessionToken !== getToken()) return;
+    faqError.value =
+      '暂时无法获取自助答案，请稍后重试或提交人工售后申请。';
+  } finally {
+    if (sessionToken === getToken()) faqLoading.value = false;
+  }
+}
+
+function trackingStateLabel(state: string | null) {
+  if (!state) return '物流状态暂不可用';
+  const labels: Record<string, string> = {
+    '0': '运输中',
+    '1': '已揽收',
+    '2': '运输异常',
+    '3': '已签收',
+    '4': '退签',
+    '5': '派送中',
+    '6': '退回中',
+    '7': '转运中',
+    '8': '清关',
+    '10': '待清关',
+    '11': '清关中',
+    '12': '已清关',
+    '13': '清关异常',
+    '14': '拒收',
+  };
+  return labels[state] ?? '物流状态更新中';
 }
 
 async function refreshWorkspace(selectId?: string) {
@@ -681,6 +758,10 @@ async function signOut() {
     selectedOrder.value = null;
     selectedTicket.value = null;
     pendingDraft.value = null;
+    faqQuestion.value = '';
+    faqAnswer.value = null;
+    faqError.value = '';
+    faqLoading.value = false;
   }
 }
 
@@ -1087,6 +1168,77 @@ onBeforeUnmount(() => {
             </button>
           </form>
 
+          <section class="card faq-card">
+            <div class="section-title">
+              <div>
+                <p class="eyebrow">
+                  SELF-SERVICE FAQ
+                </p>
+                <h2>先查一下常见问题</h2>
+              </div>
+              <span class="step-number">AI</span>
+            </div>
+            <p class="faq-description">
+              根据本店售后知识库整理答案并标注引用。结果仅供参考，具体政策以商家说明为准。
+            </p>
+            <form
+              class="faq-form"
+              @submit.prevent="askFaq"
+            >
+              <label for="customer-faq-question">您想了解什么？</label>
+              <textarea
+                id="customer-faq-question"
+                v-model="faqQuestion"
+                maxlength="1000"
+                rows="3"
+                required
+                placeholder="例如：收到商品后如何申请退货？"
+              />
+              <p
+                v-if="faqError"
+                class="faq-error"
+                role="alert"
+              >
+                {{ faqError }}
+              </p>
+              <button
+                type="submit"
+                class="button secondary full"
+                :disabled="faqLoading || !faqQuestion.trim()"
+              >
+                {{ faqLoading ? '正在查找答案…' : '获取自助建议' }}
+              </button>
+            </form>
+            <section
+              v-if="faqAnswer"
+              class="faq-answer"
+              aria-live="polite"
+              aria-label="自助问答结果"
+            >
+              <h3>参考答复</h3>
+              <p class="faq-answer-text">
+                {{ faqAnswer.answer }}
+              </p>
+              <div
+                v-if="faqAnswer.citations.length"
+                class="faq-citations"
+              >
+                <strong>参考资料</strong>
+                <ul>
+                  <li
+                    v-for="citation in faqAnswer.citations"
+                    :key="citation.id"
+                  >
+                    [{{ citation.index }}] {{ citation.title }}
+                  </li>
+                </ul>
+              </div>
+              <p class="faq-human-note">
+                没有解决您的问题？可在上方提交售后申请，由客服进一步协助。
+              </p>
+            </section>
+          </section>
+
           <section class="card orders-card">
             <div class="section-title">
               <div>
@@ -1228,6 +1380,62 @@ onBeforeUnmount(() => {
                         <span>发货时间</span>
                         <strong>{{ formatDate(selectedOrder.shippedAt, true) }}</strong>
                       </template>
+                    </div>
+                    <div
+                      v-if="
+                        selectedOrder.shippingTrackingNo &&
+                          ['SHIPPED', 'COMPLETED'].includes(selectedOrder.status)
+                      "
+                      class="tracking-query-row"
+                    >
+                      <button
+                        type="button"
+                        class="mini-button ghost"
+                        :disabled="trackingLoading"
+                        @click="queryOrderTracking(selectedOrder)"
+                      >
+                        {{ trackingLoading ? '正在查询…' : orderTracking?.orderId === selectedOrder.id ? '刷新物流轨迹' : '查询物流轨迹' }}
+                      </button>
+                    </div>
+                    <p
+                      v-if="trackingError"
+                      class="tracking-error"
+                      role="alert"
+                    >
+                      {{ trackingError }}
+                    </p>
+                    <div
+                      v-if="orderTracking?.orderId === selectedOrder.id"
+                      class="tracking-result"
+                      aria-live="polite"
+                    >
+                      <strong class="tracking-current-status">
+                        {{ trackingStateLabel(orderTracking.data.state) }}
+                      </strong>
+                      <p
+                        v-if="!orderTracking.data.events.length"
+                        class="tracking-empty"
+                      >
+                        暂无物流轨迹记录，请稍后刷新。
+                      </p>
+                      <ol
+                        v-else
+                        class="tracking-events"
+                      >
+                        <li
+                          v-for="(event, index) in orderTracking.data.events"
+                          :key="`${event.time}-${index}`"
+                          :class="{ latest: index === 0 }"
+                        >
+                          <span class="tracking-event-marker" />
+                          <div class="tracking-event-content">
+                            <time>{{ event.time || '时间暂缺' }}</time>
+                            <strong v-if="event.status">{{ event.status }}</strong>
+                            <p>{{ event.context }}</p>
+                            <small v-if="event.location">{{ event.location }}</small>
+                          </div>
+                        </li>
+                      </ol>
                     </div>
                   </div>
 

@@ -19,6 +19,7 @@ export class MailService {
   private readonly driver: MailDriver;
   private readonly transporter: Transporter | null = null;
   private readonly from: string;
+  private readonly fromName: string;
   private readonly fakeOutbox: MailMessage[] = [];
 
   constructor(private readonly config: ConfigService) {
@@ -31,6 +32,8 @@ export class MailService {
       ''
     ).toLowerCase();
     this.from = (this.config.get<string>('MAIL_FROM') ?? '').trim();
+    this.fromName =
+      (this.config.get<string>('MAIL_FROM_NAME') ?? '').trim() || '山岚手作';
 
     if (!rawDriver) {
       this.driver = 'disabled';
@@ -106,7 +109,7 @@ export class MailService {
     }
     try {
       await this.transporter!.sendMail({
-        from: this.from,
+        from: { name: this.fromName, address: this.from },
         to: message.to,
         subject: message.subject,
         text: message.text,

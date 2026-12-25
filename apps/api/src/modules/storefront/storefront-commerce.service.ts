@@ -15,7 +15,6 @@ import {
   ProductAvailability,
   TenantStatus,
 } from '@prisma/client';
-import { randomBytes } from 'node:crypto';
 import { createReadStream, promises as fs } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import { PrismaService } from '../../common/database/prisma.service';
@@ -25,6 +24,7 @@ import { AuthenticatedUser } from '../auth/auth.types';
 import { AuthenticatedCustomer } from '../customer/customer.types';
 import { customerOrderSelect } from '../order/order.service';
 import { resolveOnlineSalesState } from './domain/online-sales-gate';
+import { generateStorefrontOrderNo } from './domain/order-number';
 import { isStorefrontLearningMode } from './domain/storefront-learning-mode';
 import { PAYMENT_GATEWAY, type PaymentGateway } from './domain/payment-gateway';
 import {
@@ -38,7 +38,7 @@ import {
 const DEFAULT_SHIPPING_FEE = new Prisma.Decimal('12.00');
 const DEFAULT_FREE_SHIPPING_THRESHOLD = new Prisma.Decimal('199.00');
 const DEFAULT_SHIPPING_NOTICE =
-  '下单后 48 小时内发货，发货后可在订单详情查看物流单号。';
+  '下单后 48 小时内发货，发货后可在订单详情查询物流轨迹。';
 const MAX_CART_QUANTITY = 99;
 
 interface TenantRef {
@@ -274,7 +274,7 @@ export class StorefrontCommerceService {
       const order = await this.prisma.order.create({
         data: {
           tenantId: tenant.id,
-          orderNo: this.generateOrderNo(),
+          orderNo: generateStorefrontOrderNo(),
           customerId: customer.id,
           customerName: input.shippingName,
           customerPhone: input.shippingPhone,
@@ -1319,14 +1319,6 @@ export class StorefrontCommerceService {
     });
     if (!order) throw new NotFoundException('Order not found');
     return order;
-  }
-
-  private generateOrderNo() {
-    const stamp = new Date()
-      .toISOString()
-      .replace(/\D/g, '')
-      .slice(0, 14);
-    return `SF${stamp}${randomBytes(3).toString('hex').toUpperCase()}`;
   }
 
   private async writeCustomerAudit(

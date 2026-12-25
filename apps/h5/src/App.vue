@@ -43,6 +43,9 @@ const activeTab = ref<TabKey>('home');
 
 const catalog = reactive({
   category: '',
+  brand: '',
+  brands: [] as string[],
+  brandsLoading: false,
   keyword: '',
   items: [] as StorefrontProduct[],
   page: 1,
@@ -108,7 +111,7 @@ const brand = computed(() => {
       serviceHours: '每日 09:00 - 21:00',
       shippingFee: '12.00',
       freeShippingThreshold: '199.00',
-      shippingNotice: '下单后 48 小时内发货，发货后可在订单详情查看物流单号。',
+      shippingNotice: '下单后 48 小时内发货，发货后可在订单详情查询物流轨迹。',
     }
   );
 });
@@ -522,9 +525,11 @@ async function loadHome() {
     home.value = result;
     tenantRef.value = result.tenant.slug;
     localStorage.setItem(TENANT_KEY, result.tenant.slug);
-    catalog.loaded = false;
-    catalog.items = [];
-    loadFavorites();
+      catalog.loaded = false;
+      catalog.items = [];
+      catalog.brand = '';
+      catalog.brands = [];
+      loadFavorites();
     if (result.onlineSales.checkoutAvailable && customerLoggedIn.value) {
       void loadCart(true);
     } else {
@@ -557,6 +562,7 @@ async function loadProducts(reset: boolean) {
   try {
     const result = await storefrontApi.products(tenantRef.value, {
       category: catalog.category || undefined,
+      brand: catalog.brand || undefined,
       keyword: catalog.keyword || undefined,
       page: catalog.page,
       pageSize: 12,
@@ -582,22 +588,55 @@ function goCatalog() {
 
 function selectCategory(slug: string) {
   catalog.category = slug;
+  catalog.brand = '';
+  catalog.brands = [];
   catalog.keyword = '';
   searchInput.value = '';
   activeTab.value = 'catalog';
+  void loadCategoryBrands(slug);
   void loadProducts(true);
   window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function loadCategoryBrands(categorySlug: string) {
+  if (!categorySlug) {
+    catalog.brandsLoading = false;
+    return;
+  }
+  catalog.brandsLoading = true;
+  try {
+    const brands = await storefrontApi.categoryBrands(
+      tenantRef.value,
+      categorySlug,
+    );
+    if (catalog.category === categorySlug) catalog.brands = brands;
+  } catch (error) {
+    if (catalog.category === categorySlug) {
+      showToast(error instanceof Error ? error.message : '品牌筛选加载失败');
+    }
+  } finally {
+    if (catalog.category === categorySlug) catalog.brandsLoading = false;
+  }
+}
+
+function selectBrand(brand: string) {
+  catalog.brand = brand;
+  void loadProducts(true);
 }
 
 function submitSearch() {
   catalog.keyword = searchInput.value.trim();
   catalog.category = '';
+  catalog.brand = '';
+  catalog.brands = [];
   activeTab.value = 'catalog';
   void loadProducts(true);
 }
 
 function clearFilters() {
   catalog.category = '';
+  catalog.brand = '';
+  catalog.brands = [];
   catalog.keyword = '';
   searchInput.value = '';
   void loadProducts(true);
@@ -1005,11 +1044,43 @@ onBeforeUnmount(() => {
                 {{ category.name }}
               </button>
             </div>
+            <section
+              v-if="catalog.category"
+              class="brand-filter"
+              aria-label="品牌筛选"
+            >
+              <strong>品牌</strong>
+              <div class="chip-row brand-chip-row">
+                <button
+                  type="button"
+                  class="chip"
+                  :class="{ active: !catalog.brand }"
+                  :aria-pressed="!catalog.brand"
+                  @click="selectBrand('')"
+                >
+                  全部品牌
+                </button>
+                <button
+                  v-for="brandOption in catalog.brands"
+                  :key="brandOption"
+                  type="button"
+                  class="chip"
+                  :class="{ active: catalog.brand === brandOption }"
+                  :aria-pressed="catalog.brand === brandOption"
+                  @click="selectBrand(brandOption)"
+                >
+                  {{ brandOption }}
+                </button>
+              </div>
+              <small v-if="catalog.brandsLoading">正在读取品牌…</small>
+              <small v-else-if="!catalog.brands.length">当前分类暂无品牌选项</small>
+            </section>
             <p
-              v-if="catalog.keyword"
+              v-if="catalog.keyword || catalog.brand"
               class="filter-note"
             >
-              搜索“{{ catalog.keyword }}” · {{ catalog.total }} 个结果
+              {{ catalog.keyword ? `搜索“${catalog.keyword}”` : `品牌“${catalog.brand}”` }}
+              · {{ catalog.total }} 个结果
               <button
                 type="button"
                 class="text-link"
