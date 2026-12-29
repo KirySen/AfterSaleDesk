@@ -14,6 +14,7 @@ import { hash } from 'bcryptjs';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../src/common/database/prisma.service';
+import { StorefrontCommerceService } from '../src/modules/storefront/storefront-commerce.service';
 import { ApiExceptionFilter } from '../src/common/filters/api-exception.filter';
 
 jest.setTimeout(30000);
@@ -53,6 +54,7 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
     process.env.SLA_QUEUE_ENABLED = 'false';
     process.env.STOREFRONT_ONLINE_SALES_ENABLED = 'true';
     process.env.PAYMENT_DRIVER = 'mock';
+    process.env.STOREFRONT_STOCK_RELEASE_INTERVAL_MS = '0';
     await ConfigModule.forRoot({ isGlobal: true });
     const testDatabaseUrl = process.env.TEST_DATABASE_URL;
     if (!testDatabaseUrl) {
@@ -186,6 +188,7 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
         description: '可在线购买 A',
         referencePrice: 30,
         onlineSaleEligible: true,
+        stock: 100,
         availability: ProductAvailability.IN_STOCK,
       },
     });
@@ -199,6 +202,7 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
         description: '可预购 B',
         referencePrice: 80,
         onlineSaleEligible: true,
+        stock: 10,
         availability: ProductAvailability.PREORDER,
       },
     });
@@ -264,6 +268,7 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
       await prisma.auditLog.deleteMany({ where: { tenantId: tenants } });
       await prisma.payment.deleteMany({ where: { tenantId: tenants } });
       await prisma.cartItem.deleteMany({ where: { tenantId: tenants } });
+      await prisma.customerFavorite.deleteMany({ where: { tenantId: tenants } });
       await prisma.order.deleteMany({ where: { tenantId: tenants } });
       await prisma.customer.deleteMany({ where: { tenantId: tenants } });
       await prisma.product.deleteMany({ where: { tenantId: tenants } });
@@ -385,7 +390,182 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
     expect(crossTenantProduct.body.statusCode).toBe(404);
   });
 
-  it('requires agent confirmation before payment and fulfills/refunds the order', async () => {
+  it('checks stock on every cart quantity change and lets a user decrease an over-stock item', async () => {
+    const cartProduct = await prisma.product.create({
+      data: {
+        tenantId,
+        categoryId,
+        name: '购物车库存校验商品',
+        slug: `cart-stock-${suffix}`,
+        description: '逐次校验库存测试',
+        referencePrice: 12,
+        onlineSaleEligible: true,
+        stock: 5,
+        availability: ProductAvailability.IN_STOCK,
+      },
+    });
+    const cartUrl = `/api/v1/storefront/${tenantSlug}/customer/cart`;
+    const itemUrl = `${cartUrl}/items/${cartProduct.id}`;
+    await request(app.getHttpServer())
+      .delete(cartUrl)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .expect(200);
+
+    let cart = await request(app.getHttpServer())
+      .post(`${cartUrl}/items`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ productId: cartProduct.id, quantity: 4 })
+      .expect(200);
+    expect(cart.body.items).toEqual([
+      expect.objectContaining({ productId: cartProduct.id, quantity: 4, available: true }),
+    ]);
+
+    const rejectedIncrease = await request(app.getHttpServer())
+      .patch(itemUrl)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ quantity: 6 })
+      .expect(409);
+    expect(rejectedIncrease.body).toMatchObject({
+      code: 'INSUFFICIENT_STOCK',
+      message: expect.stringContaining('当前可用 5 件'),
+      details: {
+        items: [
+          {
+            productId: cartProduct.id,
+            name: '购物车库存校验商品',
+            requested: 6,
+            available: 5,
+          },
+        ],
+      },
+    });
+
+    await prisma.product.update({
+      where: { id: cartProduct.id },
+      data: { stock: 2 },
+    });
+    const stillTooHigh = await request(app.getHttpServer())
+      .patch(itemUrl)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ quantity: 5 })
+      .expect(409);
+    expect(stillTooHigh.body.message).toContain('当前可用 2 件');
+
+    // Decreasing an already over-stock item is allowed even while the new
+    // quantity remains above stock, so the user can step back into range.
+    cart = await request(app.getHttpServer())
+      .patch(itemUrl)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ quantity: 3 })
+      .expect(200);
+    expect(cart.body.items[0]).toMatchObject({
+      productId: cartProduct.id,
+      quantity: 3,
+      available: false,
+      unavailableReason: expect.stringContaining('需要 3 件，当前可用 2 件'),
+    });
+
+    cart = await request(app.getHttpServer())
+      .patch(itemUrl)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ quantity: 3 })
+      .expect(200);
+    expect(cart.body.items[0]).toMatchObject({ quantity: 3, available: false });
+
+    cart = await request(app.getHttpServer())
+      .patch(itemUrl)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ quantity: 2 })
+      .expect(200);
+    expect(cart.body.items[0]).toMatchObject({
+      productId: cartProduct.id,
+      quantity: 2,
+      available: true,
+      unavailableReason: null,
+    });
+
+    const rejectedAgain = await request(app.getHttpServer())
+      .patch(itemUrl)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ quantity: 3 })
+      .expect(409);
+    expect(rejectedAgain.body.code).toBe('INSUFFICIENT_STOCK');
+
+    cart = await request(app.getHttpServer())
+      .patch(itemUrl)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ quantity: 1 })
+      .expect(200);
+    expect(cart.body.items[0]).toMatchObject({ quantity: 1, available: true });
+
+    // Restore the cart expected by the subsequent checkout test.
+    await request(app.getHttpServer())
+      .delete(cartUrl)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`${cartUrl}/items`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ productId: productAId, quantity: 1 })
+      .expect(200);
+  });
+
+  it('persists favorites in the logged-in customer account', async () => {
+    await request(app.getHttpServer())
+      .get(`/api/v1/storefront/${tenantSlug}/customer/favorites`)
+      .expect(401);
+
+    const added = await request(app.getHttpServer())
+      .post(`/api/v1/storefront/${tenantSlug}/customer/favorites`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ slug: `product-a-${suffix}` })
+      .expect(200);
+    expect(added.body).toMatchObject({
+      slug: `product-a-${suffix}`,
+      name: '在线商品 A',
+      stock: 100,
+    });
+
+    const listed = await request(app.getHttpServer())
+      .get(`/api/v1/storefront/${tenantSlug}/customer/favorites`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .expect(200);
+    expect(listed.body.map((item: { slug: string }) => item.slug)).toEqual([
+      `product-a-${suffix}`,
+    ]);
+
+    const stored = await prisma.withTenant(tenantId, () =>
+      prisma.customerFavorite.findMany({
+        where: { tenantId, productId: productAId },
+        select: { customerId: true },
+      }),
+    );
+    expect(stored).toEqual([{ customerId }]);
+
+    const otherLogin = await request(app.getHttpServer())
+      .post('/api/v1/customer/auth/login')
+      .send({ phone: otherCustomerPhone, password })
+      .expect(200);
+    const otherList = await request(app.getHttpServer())
+      .get(`/api/v1/storefront/${tenantSlug}/customer/favorites`)
+      .set('Authorization', `Bearer ${otherLogin.body.accessToken}`)
+      .expect(404);
+    expect(otherList.body.message).toBe('Storefront not found');
+
+    await request(app.getHttpServer())
+      .delete(
+        `/api/v1/storefront/${tenantSlug}/customer/favorites/product-a-${suffix}`,
+      )
+      .set('Authorization', `Bearer ${customerToken}`)
+      .expect(200);
+    const afterRemoval = await request(app.getHttpServer())
+      .get(`/api/v1/storefront/${tenantSlug}/customer/favorites`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .expect(200);
+    expect(afterRemoval.body).toEqual([]);
+  });
+
+  it('creates a pending-payment order with stock reserved, then pays, ships without deducting again, and refunds', async () => {
     const created = await request(app.getHttpServer())
       .post(`/api/v1/storefront/${tenantSlug}/customer/orders`)
       .set('Authorization', `Bearer ${customerToken}`)
@@ -393,7 +573,7 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
       .expect(201);
     orderId = created.body.id;
     expect(created.body).toMatchObject({
-      status: OrderStatus.PENDING_CONFIRMATION,
+      status: OrderStatus.PENDING_PAYMENT,
       source: 'STOREFRONT',
       subtotalAmount: '30',
       shippingFee: '10',
@@ -401,6 +581,12 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
       currency: 'CNY',
       ...shipping,
     });
+    expect(created.body.stockReservationExpiresAt).toBeTruthy();
+    const expiresAt = new Date(
+      created.body.stockReservationExpiresAt,
+    ).getTime();
+    expect(expiresAt).toBeGreaterThan(Date.now() + 14 * 60 * 1000);
+    expect(expiresAt).toBeLessThanOrEqual(Date.now() + 15 * 60 * 1000 + 5000);
     expect(created.body.items).toEqual([
       expect.objectContaining({
         sku: `product-a-${suffix}`,
@@ -409,6 +595,14 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
       }),
     ]);
     expect(created.body.payments).toEqual([]);
+
+    const stockAfterOrder = await prisma.withTenant(tenantId, () =>
+      prisma.product.findUniqueOrThrow({
+        where: { id: productAId },
+        select: { stock: true },
+      }),
+    );
+    expect(stockAfterOrder.stock).toBe(99);
 
     const emptyCart = await request(app.getHttpServer())
       .get(`/api/v1/storefront/${tenantSlug}/customer/cart`)
@@ -422,27 +616,6 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
       .set('Authorization', `Bearer ${customerToken}`)
       .send(shipping)
       .expect(400);
-
-    const prematurePayment = await request(app.getHttpServer())
-      .post(
-        `/api/v1/storefront/${tenantSlug}/customer/orders/${orderId}/payments`,
-      )
-      .set('Authorization', `Bearer ${customerToken}`)
-      .expect(409);
-    expect(prematurePayment.body).toMatchObject({
-      code: 'ORDER_NOT_PAYABLE',
-    });
-
-    const confirmed = await request(app.getHttpServer())
-      .post(`/api/v1/storefront-admin/orders/${orderId}/confirm`)
-      .set('Authorization', `Bearer ${agentToken}`)
-      .expect(200);
-    expect(confirmed.body.status).toBe(OrderStatus.PENDING_PAYMENT);
-    expect(confirmed.body.payments).toEqual([]);
-    await request(app.getHttpServer())
-      .post(`/api/v1/storefront-admin/orders/${orderId}/confirm`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .expect(200);
 
     await prisma.product.update({
       where: { id: productAId },
@@ -508,9 +681,17 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
     expect(paid.body).toMatchObject({
       success: true,
       payment: { status: PaymentStatus.PAID },
-      order: { status: OrderStatus.PAID },
+      order: { status: OrderStatus.PAID, stockReservationExpiresAt: null },
     });
     expect(paid.body.payment.paidAt).toBeTruthy();
+
+    const stockAfterPayment = await prisma.withTenant(tenantId, () =>
+      prisma.product.findUniqueOrThrow({
+        where: { id: productAId },
+        select: { stock: true },
+      }),
+    );
+    expect(stockAfterPayment.stock).toBe(99);
 
     const replay = await request(app.getHttpServer())
       .post(
@@ -544,6 +725,13 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
     });
     expect(shipped.body.shippingPhotoKeys).toHaveLength(1);
     expect(shipped.body.shippedAt).toBeTruthy();
+    const stockAfterShip = await prisma.withTenant(tenantId, () =>
+      prisma.product.findUniqueOrThrow({
+        where: { id: productAId },
+        select: { stock: true },
+      }),
+    );
+    expect(stockAfterShip.stock).toBe(99);
     const shippingPhotoResponse = await request(app.getHttpServer())
       .get(
         `/api/v1/storefront-admin/orders/${orderId}/shipping-photos/${shipped.body.shippingPhotoKeys[0]}`,
@@ -592,7 +780,6 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
     expect(audits.map((item) => item.action)).toEqual(
       expect.arrayContaining([
         'STOREFRONT_ORDER_CREATED',
-        'STOREFRONT_ORDER_CONFIRMED',
         'STOREFRONT_PAYMENT_FAILED',
         'STOREFRONT_PAYMENT_SUCCEEDED',
         'STOREFRONT_ORDER_SHIPPED',
@@ -602,7 +789,117 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
     );
   });
 
-  it('prevents duplicate orders from concurrent checkout and supports cancellation', async () => {
+  it('fails the whole order without reserving any stock or clearing the cart when one item is short', async () => {
+    const lowStockId = `zzzz-low-stock-${suffix}`;
+    await prisma.product.create({
+      data: {
+        id: lowStockId,
+        tenantId,
+        categoryId,
+        name: '低库存商品',
+        slug: `low-stock-${suffix}`,
+        description: '库存不足测试',
+        referencePrice: 10,
+        onlineSaleEligible: true,
+        stock: 5,
+        availability: ProductAvailability.IN_STOCK,
+      },
+    });
+    await request(app.getHttpServer())
+      .delete(`/api/v1/storefront/${tenantSlug}/customer/cart`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`/api/v1/storefront/${tenantSlug}/customer/cart/items`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ productId: productAId, quantity: 1 })
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`/api/v1/storefront/${tenantSlug}/customer/cart/items`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ productId: lowStockId, quantity: 2 })
+      .expect(200);
+
+    await prisma.product.update({
+      where: { id: lowStockId },
+      data: { stock: 1 },
+    });
+    const cartBefore = await request(app.getHttpServer())
+      .get(`/api/v1/storefront/${tenantSlug}/customer/cart`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .expect(200);
+    expect(
+      cartBefore.body.items.find(
+        (item: { productId: string }) => item.productId === lowStockId,
+      ),
+    ).toMatchObject({
+      available: false,
+      unavailableReason: expect.stringContaining('需要 2 件'),
+    });
+    const orderCountBefore = await prisma.order.count({
+      where: { tenantId, source: 'STOREFRONT' },
+    });
+
+    const rejected = await request(app.getHttpServer())
+      .post(`/api/v1/storefront/${tenantSlug}/customer/orders`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send(shipping)
+      .expect(409);
+    expect(rejected.body).toMatchObject({
+      code: 'INSUFFICIENT_STOCK',
+      details: {
+        items: [
+          {
+            productId: lowStockId,
+            name: '低库存商品',
+            requested: 2,
+            available: 1,
+          },
+        ],
+      },
+    });
+    expect(rejected.body.message).toContain('低库存商品');
+    expect(rejected.body.message).toContain('需要 2 件');
+    expect(rejected.body.message).toContain('仅剩 1 件');
+    expect(rejected.body.message).toContain('删除或减少');
+
+    const orderCountAfter = await prisma.order.count({
+      where: { tenantId, source: 'STOREFRONT' },
+    });
+    expect(orderCountAfter).toBe(orderCountBefore);
+    const stocks = await prisma.withTenant(tenantId, () =>
+      prisma.product.findMany({
+        where: { id: { in: [productAId, lowStockId] } },
+        select: { id: true, stock: true },
+      }),
+    );
+    expect(
+      Object.fromEntries(stocks.map((item) => [item.id, item.stock])),
+    ).toEqual({ [productAId]: 99, [lowStockId]: 1 });
+    const cartAfter = await request(app.getHttpServer())
+      .get(`/api/v1/storefront/${tenantSlug}/customer/cart`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .expect(200);
+    expect(
+      cartAfter.body.items
+        .map((item: { productId: string; quantity: number }) => [
+          item.productId,
+          item.quantity,
+        ])
+        .sort(),
+    ).toEqual(
+      [
+        [productAId, 1],
+        [lowStockId, 2],
+      ].sort(),
+    );
+    await request(app.getHttpServer())
+      .delete(`/api/v1/storefront/${tenantSlug}/customer/cart`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .expect(200);
+  });
+
+  it('prevents duplicate orders from concurrent checkout and releases reserved stock exactly once on cancellation', async () => {
     await request(app.getHttpServer())
       .post(`/api/v1/storefront/${tenantSlug}/customer/cart/items`)
       .set('Authorization', `Bearer ${customerToken}`)
@@ -624,6 +921,15 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
     const createdOrder = first.status === 201 ? first.body : second.body;
     const rejected = first.status === 400 ? first.body : second.body;
     expect(['CART_EMPTY', 'CART_CHANGED']).toContain(rejected.code);
+    expect(createdOrder.status).toBe(OrderStatus.PENDING_PAYMENT);
+
+    const stockAfterCheckout = await prisma.withTenant(tenantId, () =>
+      prisma.product.findUniqueOrThrow({
+        where: { id: productAId },
+        select: { stock: true },
+      }),
+    );
+    expect(stockAfterCheckout.stock).toBe(98);
 
     const cancelled = await request(app.getHttpServer())
       .post(
@@ -633,6 +939,28 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
       .expect(200);
     expect(cancelled.body).toMatchObject({ status: OrderStatus.CANCELLED });
     expect(cancelled.body.payments).toEqual([]);
+    const stockAfterCancel = await prisma.withTenant(tenantId, () =>
+      prisma.product.findUniqueOrThrow({
+        where: { id: productAId },
+        select: { stock: true },
+      }),
+    );
+    expect(stockAfterCancel.stock).toBe(99);
+
+    const repeatedCancel = await request(app.getHttpServer())
+      .post(
+        `/api/v1/storefront/${tenantSlug}/customer/orders/${createdOrder.id}/cancel`,
+      )
+      .set('Authorization', `Bearer ${customerToken}`)
+      .expect(200);
+    expect(repeatedCancel.body.status).toBe(OrderStatus.CANCELLED);
+    const stockAfterRepeatedCancel = await prisma.withTenant(tenantId, () =>
+      prisma.product.findUniqueOrThrow({
+        where: { id: productAId },
+        select: { stock: true },
+      }),
+    );
+    expect(stockAfterRepeatedCancel.stock).toBe(99);
 
     const attempts = await request(app.getHttpServer())
       .post(
@@ -641,17 +969,311 @@ describe('storefront cart, order, mock payment and fulfillment (e2e)', () => {
       .set('Authorization', `Bearer ${customerToken}`)
       .expect(409);
     expect(attempts.body).toMatchObject({ code: 'ORDER_NOT_PAYABLE' });
-    await request(app.getHttpServer())
-      .post(
-        `/api/v1/storefront-admin/orders/${createdOrder.id}/confirm`,
-      )
-      .set('Authorization', `Bearer ${agentToken}`)
-      .expect(409);
 
     const secondOrderCount = await prisma.order.count({
       where: { tenantId, customerId, source: 'STOREFRONT' },
     });
     expect(secondOrderCount).toBeGreaterThanOrEqual(2);
+  });
+
+  it('serializes concurrent buyers for the last unit and releases expired reservations once', async () => {
+    const contenderPhone = `+1777${Date.now().toString().slice(-7)}`;
+    const contender = await prisma.customer.create({
+      data: {
+        tenantId,
+        name: '并发抢购消费者',
+        phone: contenderPhone,
+        passwordHash: await hash(password, 10),
+        status: CustomerStatus.ACTIVE,
+      },
+    });
+    const contenderLogin = await request(app.getHttpServer())
+      .post('/api/v1/customer/auth/login')
+      .send({ phone: contenderPhone, password })
+      .expect(200);
+    const contenderToken = contenderLogin.body.accessToken;
+    const lastStockProduct = await prisma.product.create({
+      data: {
+        tenantId,
+        categoryId,
+        name: '最后库存商品',
+        slug: `last-stock-${suffix}`,
+        description: '并发抢最后一件',
+        referencePrice: 25,
+        onlineSaleEligible: true,
+        stock: 1,
+        availability: ProductAvailability.IN_STOCK,
+      },
+    });
+    for (const token of [customerToken, contenderToken]) {
+      await request(app.getHttpServer())
+        .delete(`/api/v1/storefront/${tenantSlug}/customer/cart`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      await request(app.getHttpServer())
+        .post(`/api/v1/storefront/${tenantSlug}/customer/cart/items`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ productId: lastStockProduct.id, quantity: 1 })
+        .expect(200);
+    }
+
+    const [buyerA, buyerB] = await Promise.all([
+      request(app.getHttpServer())
+        .post(`/api/v1/storefront/${tenantSlug}/customer/orders`)
+        .set('Authorization', `Bearer ${customerToken}`)
+        .send(shipping),
+      request(app.getHttpServer())
+        .post(`/api/v1/storefront/${tenantSlug}/customer/orders`)
+        .set('Authorization', `Bearer ${contenderToken}`)
+        .send(shipping),
+    ]);
+    expect([buyerA.status, buyerB.status].sort((a, b) => a - b)).toEqual([
+      201, 409,
+    ]);
+    const winner = buyerA.status === 201 ? buyerA : buyerB;
+    const loser = buyerA.status === 409 ? buyerA : buyerB;
+    const winnerToken = buyerA.status === 201 ? customerToken : contenderToken;
+    const loserToken =
+      buyerA.status === 409 ? customerToken : contenderToken;
+    expect(loser.body).toMatchObject({
+      code: 'INSUFFICIENT_STOCK',
+      details: {
+        items: [
+          {
+            productId: lastStockProduct.id,
+            name: '最后库存商品',
+            requested: 1,
+            available: 0,
+          },
+        ],
+      },
+    });
+    expect(loser.body.message).toContain('最后库存商品');
+
+    const stockAfterCompetition = await prisma.withTenant(tenantId, () =>
+      prisma.product.findUniqueOrThrow({
+        where: { id: lastStockProduct.id },
+        select: { stock: true },
+      }),
+    );
+    expect(stockAfterCompetition.stock).toBe(0);
+    expect(
+      await prisma.orderItem.count({
+        where: { tenantId, productId: lastStockProduct.id },
+      }),
+    ).toBe(1);
+    const loserCart = await request(app.getHttpServer())
+      .get(`/api/v1/storefront/${tenantSlug}/customer/cart`)
+      .set('Authorization', `Bearer ${loserToken}`)
+      .expect(200);
+    expect(loserCart.body.items).toEqual([
+      expect.objectContaining({
+        productId: lastStockProduct.id,
+        quantity: 1,
+      }),
+    ]);
+
+    await prisma.order.update({
+      where: { id: winner.body.id },
+      data: { stockReservationExpiresAt: new Date(Date.now() - 1000) },
+    });
+    const commerceService = app.get(StorefrontCommerceService);
+    const released = await commerceService.releaseExpiredStockReservations(
+      new Date(),
+    );
+    expect(released.released).toBeGreaterThanOrEqual(1);
+    const expiredOrder = await prisma.withTenant(tenantId, () =>
+      prisma.order.findUniqueOrThrow({
+        where: { id: winner.body.id },
+        select: { status: true, stockReleasedAt: true },
+      }),
+    );
+    expect(expiredOrder.status).toBe(OrderStatus.CANCELLED);
+    expect(expiredOrder.stockReleasedAt).toBeTruthy();
+    const stockAfterExpiry = await prisma.withTenant(tenantId, () =>
+      prisma.product.findUniqueOrThrow({
+        where: { id: lastStockProduct.id },
+        select: { stock: true },
+      }),
+    );
+    expect(stockAfterExpiry.stock).toBe(1);
+
+    const secondRelease = await commerceService.releaseExpiredStockReservations(
+      new Date(),
+    );
+    expect(secondRelease.released).toBe(0);
+    await request(app.getHttpServer())
+      .post(
+        `/api/v1/storefront/${tenantSlug}/customer/orders/${winner.body.id}/cancel`,
+      )
+      .set('Authorization', `Bearer ${winnerToken}`)
+      .expect(200);
+    const stockAfterLateCancel = await prisma.withTenant(tenantId, () =>
+      prisma.product.findUniqueOrThrow({
+        where: { id: lastStockProduct.id },
+        select: { stock: true },
+      }),
+    );
+    expect(stockAfterLateCancel.stock).toBe(1);
+
+    await request(app.getHttpServer())
+      .delete(`/api/v1/storefront/${tenantSlug}/customer/cart`)
+      .set('Authorization', `Bearer ${loserToken}`)
+      .expect(200);
+    expect(contender.status).toBe(CustomerStatus.ACTIVE);
+  });
+
+  it('rejects creating or confirming payment after the reservation expiry and restores stock once', async () => {
+    const expiryProduct = await prisma.product.create({
+      data: {
+        tenantId,
+        categoryId,
+        name: '限时支付商品',
+        slug: `expiry-product-${suffix}`,
+        description: '支付超时释放测试',
+        referencePrice: 18,
+        onlineSaleEligible: true,
+        stock: 3,
+        availability: ProductAvailability.IN_STOCK,
+      },
+    });
+    const commerceService = app.get(StorefrontCommerceService);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/storefront/${tenantSlug}/customer/cart/items`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ productId: expiryProduct.id, quantity: 2 })
+      .expect(200);
+    const firstOrder = await request(app.getHttpServer())
+      .post(`/api/v1/storefront/${tenantSlug}/customer/orders`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send(shipping)
+      .expect(201);
+    const intent = await request(app.getHttpServer())
+      .post(
+        `/api/v1/storefront/${tenantSlug}/customer/orders/${firstOrder.body.id}/payments`,
+      )
+      .set('Authorization', `Bearer ${customerToken}`)
+      .expect(200);
+
+    await prisma.order.update({
+      where: { id: firstOrder.body.id },
+      data: { stockReservationExpiresAt: new Date(Date.now() - 1000) },
+    });
+    const expiredConfirm = await request(app.getHttpServer())
+      .post(
+        `/api/v1/storefront/${tenantSlug}/customer/orders/${firstOrder.body.id}/payments/${intent.body.payment.id}/confirm`,
+      )
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ outcome: 'SUCCESS' })
+      .expect(409);
+    expect(expiredConfirm.body).toMatchObject({ code: 'ORDER_EXPIRED' });
+
+    const rejectedState = await prisma.withTenant(tenantId, async () => ({
+      order: await prisma.order.findUniqueOrThrow({
+        where: { id: firstOrder.body.id },
+        select: { status: true },
+      }),
+      payment: await prisma.payment.findUniqueOrThrow({
+        where: { id: intent.body.payment.id },
+        select: { status: true },
+      }),
+      product: await prisma.product.findUniqueOrThrow({
+        where: { id: expiryProduct.id },
+        select: { stock: true },
+      }),
+    }));
+    expect(rejectedState.order.status).toBe(OrderStatus.PENDING_PAYMENT);
+    expect(rejectedState.payment.status).toBe(PaymentStatus.PENDING);
+    expect(rejectedState.product.stock).toBe(1);
+
+    const releasedFirst = await commerceService.releaseExpiredStockReservations(
+      new Date(),
+    );
+    expect(releasedFirst.released).toBeGreaterThanOrEqual(1);
+    const firstState = await prisma.withTenant(tenantId, async () => ({
+      order: await prisma.order.findUniqueOrThrow({
+        where: { id: firstOrder.body.id },
+        select: { status: true },
+      }),
+      payment: await prisma.payment.findUniqueOrThrow({
+        where: { id: intent.body.payment.id },
+        select: { status: true },
+      }),
+      product: await prisma.product.findUniqueOrThrow({
+        where: { id: expiryProduct.id },
+        select: { stock: true },
+      }),
+    }));
+    expect(firstState.order.status).toBe(OrderStatus.CANCELLED);
+    expect(firstState.payment.status).toBe(PaymentStatus.CANCELLED);
+    expect(firstState.product.stock).toBe(3);
+    await commerceService.releaseExpiredStockReservations(new Date());
+    const stockAfterManualRelease = await prisma.withTenant(tenantId, () =>
+      prisma.product.findUniqueOrThrow({
+        where: { id: expiryProduct.id },
+        select: { stock: true },
+      }),
+    );
+    expect(stockAfterManualRelease.stock).toBe(3);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/storefront/${tenantSlug}/customer/cart/items`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ productId: expiryProduct.id, quantity: 2 })
+      .expect(200);
+    const secondOrder = await request(app.getHttpServer())
+      .post(`/api/v1/storefront/${tenantSlug}/customer/orders`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send(shipping)
+      .expect(201);
+    await prisma.order.update({
+      where: { id: secondOrder.body.id },
+      data: { stockReservationExpiresAt: new Date(Date.now() - 1000) },
+    });
+    const expiredIntent = await request(app.getHttpServer())
+      .post(
+        `/api/v1/storefront/${tenantSlug}/customer/orders/${secondOrder.body.id}/payments`,
+      )
+      .set('Authorization', `Bearer ${customerToken}`)
+      .expect(409);
+    expect(expiredIntent.body).toMatchObject({ code: 'ORDER_EXPIRED' });
+    const secondPendingState = await prisma.withTenant(tenantId, async () => ({
+      order: await prisma.order.findUniqueOrThrow({
+        where: { id: secondOrder.body.id },
+        select: { status: true },
+      }),
+      payments: await prisma.payment.count({
+        where: { orderId: secondOrder.body.id },
+      }),
+      product: await prisma.product.findUniqueOrThrow({
+        where: { id: expiryProduct.id },
+        select: { stock: true },
+      }),
+    }));
+    expect(secondPendingState.order.status).toBe(OrderStatus.PENDING_PAYMENT);
+    expect(secondPendingState.payments).toBe(0);
+    expect(secondPendingState.product.stock).toBe(1);
+    const releasedSecond = await commerceService.releaseExpiredStockReservations(
+      new Date(),
+    );
+    expect(releasedSecond.released).toBeGreaterThanOrEqual(1);
+    const secondState = await prisma.withTenant(tenantId, async () => ({
+      order: await prisma.order.findUniqueOrThrow({
+        where: { id: secondOrder.body.id },
+        select: { status: true },
+      }),
+      payments: await prisma.payment.count({
+        where: { orderId: secondOrder.body.id },
+      }),
+      product: await prisma.product.findUniqueOrThrow({
+        where: { id: expiryProduct.id },
+        select: { stock: true },
+      }),
+    }));
+    expect(secondState.order.status).toBe(OrderStatus.CANCELLED);
+    expect(secondState.payments).toBe(0);
+    expect(secondState.product.stock).toBe(3);
   });
 
   it('enforces customer ownership and RLS on cart and payment tables', async () => {

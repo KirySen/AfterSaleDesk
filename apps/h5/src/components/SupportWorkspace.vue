@@ -1328,6 +1328,16 @@ onBeforeUnmount(() => {
                     <strong>{{ formatDate(selectedOrder.placedAt, true) }}</strong>
                   </div>
 
+                  <p
+                    v-if="
+                      selectedOrder.status === 'PENDING_PAYMENT' &&
+                        selectedOrder.stockReservationExpiresAt
+                    "
+                    class="order-detail-reservation"
+                  >
+                    库存保留至 {{ formatDate(selectedOrder.stockReservationExpiresAt, true) }}，超时未付款将自动取消并释放库存。
+                  </p>
+
                   <div class="order-detail-section">
                     <h4>商品清单</h4>
                     <div
@@ -1476,19 +1486,9 @@ onBeforeUnmount(() => {
                       确认收货
                     </button>
                     <template
-                      v-if="
-                        selectedOrder.status === 'PENDING_CONFIRMATION' ||
-                          selectedOrder.status === 'PENDING_PAYMENT'
-                      "
+                      v-if="selectedOrder.status === 'PENDING_PAYMENT'"
                     >
-                      <p
-                        v-if="selectedOrder.status === 'PENDING_CONFIRMATION'"
-                        class="order-confirmation-note"
-                      >
-                        等待客服确认订单，确认后即可付款。
-                      </p>
                       <button
-                        v-if="selectedOrder.status === 'PENDING_PAYMENT'"
                         type="button"
                         class="mini-button solid"
                         :disabled="busy"

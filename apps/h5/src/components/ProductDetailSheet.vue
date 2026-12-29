@@ -37,6 +37,10 @@ const emit = defineEmits<{
   (event: 'consult-related', product: StorefrontProductDetail['related'][number]): void;
 }>();
 
+const inStock = computed(
+  () => props.product.stock === undefined || Number(props.product.stock) > 0,
+);
+
 const purchasable = computed(
   () =>
     Boolean(props.product.id) &&
@@ -45,7 +49,8 @@ const purchasable = computed(
     props.product.referencePrice !== '' &&
     (props.product.onlineSaleEligible === true || props.learningMode) &&
     props.product.availability !== 'SOLD_OUT' &&
-    props.product.availability !== 'INQUIRY',
+    props.product.availability !== 'INQUIRY' &&
+    inStock.value,
 );
 
 const purchaseBlockedReason = computed(() => {
@@ -64,6 +69,7 @@ const purchaseBlockedReason = computed(() => {
   if (props.product.availability === 'INQUIRY') {
     return '当前仅支持咨询，暂不可加购';
   }
+  if (!inStock.value) return '商品库存不足';
   return '';
 });
 
@@ -183,6 +189,9 @@ const priceText = computed(() => {
             </template>
             <template v-if="product.spec">
               <dt>规格</dt><dd>{{ product.spec }}</dd>
+            </template>
+            <template v-if="product.stock !== undefined">
+              <dt>库存</dt><dd>{{ Number(product.stock) > 0 ? `${product.stock} 件` : '暂时无库存' }}</dd>
             </template>
             <template v-if="product.brand">
               <dt>品牌</dt><dd>{{ product.brand }}</dd>

@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -16,6 +17,7 @@ import {
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/database/prisma.service';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { AuthenticatedCustomer } from '../customer/customer.types';
 import { resolveOnlineSalesState } from './domain/online-sales-gate';
 import { isStorefrontLearningMode } from './domain/storefront-learning-mode';
 import { CreateAnnouncementDto, UpdateAnnouncementDto } from './dto/announcement.dto';
@@ -251,6 +253,7 @@ export class StorefrontService {
       currency: product.currency,
       availability: product.availability,
       onlineSaleEligible: product.onlineSaleEligible,
+      stock: product.stock,
       imageUrl: product.imageUrl,
       gallery: normalizeStringArray(product.gallery),
       tags: normalizeStringArray(product.tags),
@@ -491,6 +494,114 @@ export class StorefrontService {
         ...this.presentPublicProduct(product),
         related: related.map((item) => this.presentPublicProduct(item)),
       };
+    });
+  }
+
+  private async requireTenantCustomer(
+    tenantRef: string,
+    customer: AuthenticatedCustomer,
+  ) {
+    const tenant = await this.resolveTenant(tenantRef);
+    if (tenant.id !== customer.tenantId) {
+      throw new ForbiddenException({
+        code: 'STORE_ACCESS_DENIED',
+        message: '当前登录账户不属于该品牌商城',
+      });
+    }
+    return tenant;
+  }
+
+  private async findFavoriteProduct(
+    tenantId: string,
+    slug: string,
+  ) {
+    const product = await this.prisma.product.findFirst({
+      where: {
+        tenantId,
+        slug: slug.trim(),
+        isActive: true,
+        category: { is: { isActive: true } },
+      },
+      include: productInclude,
+    });
+    if (!product) throw new NotFoundException('Product not found');
+    return product;
+  }
+
+  async listCustomerFavorites(
+    tenantRef: string,
+    customer: AuthenticatedCustomer,
+  ) {
+    const tenant = await this.requireTenantCustomer(tenantRef, customer);
+    return this.prisma.withTenant(tenant.id, async () => {
+      const favorites = await this.prisma.customerFavorite.findMany({
+        where: {
+          tenantId: tenant.id,
+          customerId: customer.id,
+          product: {
+            is: {
+              isActive: true,
+              category: { is: { isActive: true } },
+            },
+          },
+        },
+        include: { product: { include: productInclude } },
+        orderBy: { createdAt: 'desc' },
+      });
+      return favorites.map((favorite) =>
+        this.presentPublicProduct(favorite.product),
+      );
+    });
+  }
+
+  async addCustomerFavorite(
+    tenantRef: string,
+    customer: AuthenticatedCustomer,
+    slug: string,
+  ) {
+    const tenant = await this.requireTenantCustomer(tenantRef, customer);
+    return this.prisma.withTenant(tenant.id, async () => {
+      const product = await this.findFavoriteProduct(tenant.id, slug);
+      await this.prisma.customerFavorite.upsert({
+        where: {
+          tenantId_customerId_productId: {
+            tenantId: tenant.id,
+            customerId: customer.id,
+            productId: product.id,
+          },
+        },
+        create: {
+          tenantId: tenant.id,
+          customerId: customer.id,
+          productId: product.id,
+        },
+        update: {},
+      });
+      return this.presentPublicProduct(product);
+    });
+  }
+
+  async removeCustomerFavorite(
+    tenantRef: string,
+    customer: AuthenticatedCustomer,
+    slug: string,
+  ) {
+    const tenant = await this.requireTenantCustomer(tenantRef, customer);
+    return this.prisma.withTenant(tenant.id, async () => {
+      const product = await this.prisma.product.findFirst({
+        where: { tenantId: tenant.id, slug: slug.trim() },
+        select: { id: true },
+      });
+      if (product) {
+        await this.prisma.customerFavorite.deleteMany({
+          where: {
+            tenantId: tenant.id,
+            customerId: customer.id,
+            productId: product.id,
+          },
+        });
+      }
+      return { slug: slug.trim(), favorited: false };
     });
   }
 
@@ -735,6 +846,7 @@ export class StorefrontService {
           currency: input.currency?.trim().toUpperCase() || 'CNY',
           availability: input.availability ?? 'IN_STOCK',
           onlineSaleEligible: input.onlineSaleEligible ?? false,
+          stock: input.stock ?? 0,
           imageUrl: normalizeOptionalText(input.imageUrl) ?? null,
           gallery: normalizeStringList(input.gallery) ?? [],
           tags: normalizeStringList(input.tags) ?? [],
@@ -805,6 +917,7 @@ export class StorefrontService {
           ...(input.onlineSaleEligible !== undefined
             ? { onlineSaleEligible: input.onlineSaleEligible }
             : {}),
+          ...(input.stock !== undefined ? { stock: input.stock } : {}),
           ...(input.imageUrl !== undefined
             ? { imageUrl: normalizeOptionalText(input.imageUrl) }
             : {}),

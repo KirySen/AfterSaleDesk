@@ -4,6 +4,7 @@ import {
   customerApi,
   getToken,
   orderStatusLabels,
+  requestLoading,
   storefrontApi,
   type CustomerOrder,
   type StorefrontCart,
@@ -11,6 +12,7 @@ import {
   type StorefrontProduct,
   type StorefrontProductDetail,
 } from './api';
+import BrandLogo from './components/BrandLogo.vue';
 import ProductCard from './components/ProductCard.vue';
 import ProductDetailSheet from './components/ProductDetailSheet.vue';
 import ProductVisual from './components/ProductVisual.vue';
@@ -21,7 +23,6 @@ import SupportWorkspace, {
 type TabKey = 'home' | 'catalog' | 'favorites' | 'cart' | 'service';
 
 const TENANT_KEY = 'aftersale.storefront.tenant';
-const FAVORITES_PREFIX = 'aftersale.storefront.favorites.';
 const DEFAULT_TENANT =
   (import.meta.env.VITE_STOREFRONT_TENANT as string | undefined) ||
   'demo-store';
@@ -55,6 +56,28 @@ const catalog = reactive({
   loaded: false,
 });
 const searchInput = ref('');
+const BRAND_FILTER_COLLAPSED_LIMIT = 6;
+const brandFilterExpanded = ref(false);
+const visibleCatalogBrands = computed(() => {
+  if (
+    brandFilterExpanded.value ||
+    catalog.brands.length <= BRAND_FILTER_COLLAPSED_LIMIT
+  ) {
+    return catalog.brands;
+  }
+  const visible = catalog.brands.slice(0, BRAND_FILTER_COLLAPSED_LIMIT);
+  if (
+    catalog.brand &&
+    catalog.brands.includes(catalog.brand) &&
+    !visible.includes(catalog.brand)
+  ) {
+    visible.push(catalog.brand);
+  }
+  return visible;
+});
+const hasMoreCatalogBrands = computed(
+  () => catalog.brands.length > BRAND_FILTER_COLLAPSED_LIMIT,
+);
 
 const favorites = ref<string[]>([]);
 const favoriteProducts = ref<StorefrontProduct[]>([]);
@@ -91,12 +114,43 @@ const checkoutForm = reactive({
 const activeOrder = ref<CustomerOrder | null>(null);
 const paymentBusy = ref(false);
 const paymentError = ref('');
+const clockNow = ref(Date.now());
+let reservationClock: number | undefined;
 
 const checkoutAvailable = computed(() =>
   Boolean(home.value?.onlineSales.checkoutAvailable),
 );
 const cartItems = computed(() => cart.value?.items ?? []);
 const cartCount = computed(() => Number(cart.value?.itemCount ?? 0));
+const unavailableCartItems = computed(() =>
+  cartItems.value.filter((item) => !item.available),
+);
+const reservationCountdown = computed(() => {
+  const order = activeOrder.value;
+  if (
+    !order ||
+    order.status !== 'PENDING_PAYMENT' ||
+    !order.stockReservationExpiresAt
+  ) {
+    return null;
+  }
+  const expiresAt = new Date(order.stockReservationExpiresAt).getTime();
+  if (!Number.isFinite(expiresAt)) return null;
+  const remainingMs = expiresAt - clockNow.value;
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
+  const minutes = String(Math.floor(totalSeconds / 60)).padStart(2, '0');
+  const seconds = String(totalSeconds % 60).padStart(2, '0');
+  return {
+    expired: remainingMs <= 0,
+    text: `${minutes}:${seconds}`,
+    deadline: new Date(expiresAt).toLocaleTimeString('zh-CN', {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }),
+  };
+});
 
 const brand = computed(() => {
   return (
@@ -196,8 +250,11 @@ function syncCustomerSession() {
     cart.value = null;
     activeOrder.value = null;
     checkoutStep.value = 'cart';
+    favorites.value = [];
+    favoriteProducts.value = [];
     return;
   }
+  void loadFavorites();
   if (checkoutAvailable.value) void loadCart(true);
 }
 
@@ -231,19 +288,52 @@ async function addToCart(
   }
 }
 
+function resetQuantityInput(
+  item: StorefrontCart['items'][number],
+  input?: HTMLInputElement | null,
+) {
+  if (input) input.value = String(item.quantity);
+}
+
 async function updateCartQuantity(
   item: StorefrontCart['items'][number],
   quantity: number,
+  input?: HTMLInputElement | null,
 ) {
   if (quantity < 1) {
+    if (input) {
+      resetQuantityInput(item, input);
+      showToast('数量至少为 1 件，如需移除请点击移除');
+      return;
+    }
     await removeCartItem(item);
     return;
   }
   if (quantity > 99) {
+    resetQuantityInput(item, input);
     showToast('单件商品最多购买 99 件');
     return;
   }
-  if (cartItemBusy.value) return;
+  if (quantity === item.quantity) {
+    resetQuantityInput(item, input);
+    return;
+  }
+  const stock = item.product.stock ?? 0;
+  // Increases are checked against stock immediately. Decreases are always
+  // allowed so an item whose stock was lowered can be adjusted back down.
+  if (quantity > stock && quantity > item.quantity) {
+    resetQuantityInput(item, input);
+    showToast(
+      stock <= 0
+        ? `库存不足：${item.product.name} 当前已无库存，请移除商品`
+        : `库存不足：${item.product.name} 当前可用 ${stock} 件`,
+    );
+    return;
+  }
+  if (cartItemBusy.value) {
+    resetQuantityInput(item, input);
+    return;
+  }
   cartItemBusy.value = item.productId;
   try {
     cart.value = await customerApi.updateCartItem(
@@ -252,10 +342,34 @@ async function updateCartQuantity(
       quantity,
     );
   } catch (error) {
+    resetQuantityInput(item, input);
     showToast(error instanceof Error ? error.message : '数量更新失败');
+    await loadCart(true);
   } finally {
     cartItemBusy.value = null;
   }
+}
+
+function commitCartQuantity(
+  item: StorefrontCart['items'][number],
+  event: Event,
+) {
+  const input = event.target as HTMLInputElement;
+  const raw = input.value.trim();
+  const parsed = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isInteger(parsed)) {
+    resetQuantityInput(item, input);
+    showToast('请输入 1 至 99 的整数数量');
+    return;
+  }
+  void updateCartQuantity(item, parsed, input);
+}
+
+function submitCartQuantity(
+  item: StorefrontCart['items'][number],
+  event: KeyboardEvent,
+) {
+  (event.target as HTMLInputElement).blur();
 }
 
 async function removeCartItem(item: StorefrontCart['items'][number]) {
@@ -307,8 +421,13 @@ function startCheckout() {
     showToast('购物车为空');
     return;
   }
-  if (cartItems.value.some((item) => !item.available)) {
-    showToast('购物车中有暂不可购买的商品，请先移除或调整');
+  const unavailable = cartItems.value.filter((item) => !item.available);
+  if (unavailable.length) {
+    showToast(
+      `请先移除或调整以下商品：${unavailable
+        .map((item) => `${item.product.name}（${item.unavailableReason ?? '暂不可购买'}）`)
+        .join('、')}`,
+    );
     return;
   }
   checkoutError.value = '';
@@ -342,11 +461,12 @@ async function submitCheckout() {
     paymentError.value = '';
     cart.value = null;
     checkoutStep.value = 'order';
-    showToast('订单已提交，等待客服确认');
+    showToast('订单已提交，请在 15 分钟内完成付款');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (error) {
     checkoutError.value =
       error instanceof Error ? error.message : '订单提交失败';
+    await loadCart(true);
   } finally {
     checkoutSubmitting.value = false;
   }
@@ -360,8 +480,12 @@ async function refreshActiveOrder() {
     activeOrder.value = await customerApi.order(activeOrder.value.id);
     showToast(
       activeOrder.value.status === 'PENDING_PAYMENT'
-        ? '客服已确认订单，现在可以付款'
-        : '订单状态已更新',
+        ? '订单待付款，请在 15 分钟内完成支付'
+        : activeOrder.value.status === 'PAID'
+          ? '支付成功，订单已付款'
+          : activeOrder.value.status === 'CANCELLED'
+            ? '订单已取消'
+            : '订单状态已更新',
     );
   } catch (error) {
     paymentError.value =
@@ -458,62 +582,71 @@ async function restoreAlipayReturn() {
   }
 }
 
-function favoritesKey() {
-  return `${FAVORITES_PREFIX}${home.value?.tenant.slug ?? tenantRef.value}`;
-}
-
-function loadFavorites() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(favoritesKey()) ?? '[]');
-    favorites.value = Array.isArray(raw)
-      ? raw.filter((item): item is string => typeof item === 'string')
-      : [];
-  } catch {
-    favorites.value = [];
-  }
-  favoriteProducts.value = [];
-}
-
-function saveFavorites() {
-  localStorage.setItem(favoritesKey(), JSON.stringify(favorites.value));
-}
-
 function isFavorite(slug: string) {
   return favorites.value.includes(slug);
 }
 
-async function toggleFavorite(slug: string, name?: string) {
-  if (isFavorite(slug)) {
-    favorites.value = favorites.value.filter((item) => item !== slug);
-    favoriteProducts.value = favoriteProducts.value.filter(
-      (item) => item.slug !== slug,
-    );
-    showToast(name ? `已取消收藏「${name}」` : '已取消收藏');
-  } else {
-    favorites.value = [...favorites.value, slug];
-    showToast(name ? `已收藏「${name}」` : '已加入收藏');
-  }
-  saveFavorites();
-  if (activeTab.value === 'favorites' && isFavorite(slug)) {
-    await loadFavoriteProducts();
-  }
-}
-
-async function loadFavoriteProducts() {
-  if (!favorites.value.length) {
+async function loadFavorites() {
+  if (!getToken()) {
+    favorites.value = [];
     favoriteProducts.value = [];
     return;
   }
   favoritesLoading.value = true;
   try {
-    const results = await Promise.allSettled(
-      favorites.value.map((slug) => storefrontApi.product(tenantRef.value, slug)),
-    );
-    favoriteProducts.value = results.flatMap((result) =>
-      result.status === 'fulfilled' ? [result.value] : [],
-    );
+    const items = await customerApi.favorites(tenantRef.value);
+    favoriteProducts.value = items;
+    favorites.value = items.map((item) => item.slug);
+  } catch (error) {
+    favorites.value = [];
+    favoriteProducts.value = [];
+    showToast(error instanceof Error ? error.message : '收藏加载失败');
   } finally {
     favoritesLoading.value = false;
+  }
+}
+
+async function loadFavoriteProducts() {
+  await loadFavorites();
+}
+
+async function toggleFavorite(slug: string, name?: string) {
+  if (!customerLoggedIn.value || !getToken()) {
+    showToast('请先在服务页登录后收藏');
+    activeTab.value = 'service';
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+  const wasFavorite = isFavorite(slug);
+  if (wasFavorite) {
+    favorites.value = favorites.value.filter((item) => item !== slug);
+    favoriteProducts.value = favoriteProducts.value.filter(
+      (item) => item.slug !== slug,
+    );
+  } else {
+    favorites.value = [...favorites.value, slug];
+  }
+  try {
+    if (wasFavorite) {
+      await customerApi.removeFavorite(tenantRef.value, slug);
+      showToast(name ? `已取消收藏「${name}」` : '已取消收藏');
+    } else {
+      const product = await customerApi.addFavorite(tenantRef.value, slug);
+      favoriteProducts.value = [
+        product,
+        ...favoriteProducts.value.filter((item) => item.slug !== slug),
+      ];
+      showToast(name ? `已收藏「${name}」` : '已加入收藏');
+    }
+  } catch (error) {
+    favorites.value = wasFavorite
+      ? [...favorites.value, slug]
+      : favorites.value.filter((item) => item !== slug);
+    favoriteProducts.value = favoriteProducts.value.filter(
+      (item) => item.slug !== slug,
+    );
+    if (wasFavorite) await loadFavorites();
+    showToast(error instanceof Error ? error.message : '收藏操作失败');
   }
 }
 
@@ -523,13 +656,14 @@ async function loadHome() {
   try {
     const result = await storefrontApi.home(tenantRef.value);
     home.value = result;
+    document.title = `${result.settings.brandName} · 在线商城`;
     tenantRef.value = result.tenant.slug;
     localStorage.setItem(TENANT_KEY, result.tenant.slug);
-      catalog.loaded = false;
-      catalog.items = [];
-      catalog.brand = '';
-      catalog.brands = [];
-      loadFavorites();
+    catalog.loaded = false;
+    catalog.items = [];
+    catalog.brand = '';
+    catalog.brands = [];
+    void loadFavorites();
     if (result.onlineSales.checkoutAvailable && customerLoggedIn.value) {
       void loadCart(true);
     } else {
@@ -591,6 +725,7 @@ function selectCategory(slug: string) {
   catalog.brand = '';
   catalog.brands = [];
   catalog.keyword = '';
+  brandFilterExpanded.value = false;
   searchInput.value = '';
   activeTab.value = 'catalog';
   void loadCategoryBrands(slug);
@@ -624,11 +759,16 @@ function selectBrand(brand: string) {
   void loadProducts(true);
 }
 
+function toggleBrandFilter() {
+  brandFilterExpanded.value = !brandFilterExpanded.value;
+}
+
 function submitSearch() {
   catalog.keyword = searchInput.value.trim();
   catalog.category = '';
   catalog.brand = '';
   catalog.brands = [];
+  brandFilterExpanded.value = false;
   activeTab.value = 'catalog';
   void loadProducts(true);
 }
@@ -637,6 +777,7 @@ function clearFilters() {
   catalog.category = '';
   catalog.brand = '';
   catalog.brands = [];
+  brandFilterExpanded.value = false;
   catalog.keyword = '';
   searchInput.value = '';
   void loadProducts(true);
@@ -700,6 +841,9 @@ watch(activeTab, (tab) => {
 
 onMounted(() => {
   window.addEventListener('aftersale:customer-session', syncCustomerSession);
+  reservationClock = window.setInterval(() => {
+    clockNow.value = Date.now();
+  }, 1000);
   void (async () => {
     await loadHome();
     await restoreAlipayReturn();
@@ -709,6 +853,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('aftersale:customer-session', syncCustomerSession);
   if (toastTimer) window.clearTimeout(toastTimer);
+  if (reservationClock) window.clearInterval(reservationClock);
 });
 </script>
 
@@ -720,7 +865,7 @@ onBeforeUnmount(() => {
         class="brand-lockup"
         @click="activeTab = 'home'"
       >
-        <span class="brand-mark">{{ brand.brandMark }}</span>
+        <span class="brand-mark"><BrandLogo /></span>
         <span class="brand-copy">
           <strong>{{ brand.brandName }}</strong>
           <small>{{ brand.tagline }}</small>
@@ -738,10 +883,23 @@ onBeforeUnmount(() => {
     </header>
 
     <div
+      v-if="requestLoading && !loading"
+      class="request-loading-indicator"
+      role="status"
+      aria-live="polite"
+    >
+      <span
+        class="request-loading-spinner"
+        aria-hidden="true"
+      />
+      加载中…
+    </div>
+
+    <div
       v-if="loading"
       class="boot-state"
     >
-      <span class="boot-mark">{{ brand.brandMark }}</span>
+      <span class="boot-mark"><BrandLogo /></span>
       <strong>正在打开 {{ brand.brandName }}…</strong>
       <small>商品展示、在线下单与人工服务</small>
     </div>
@@ -1049,8 +1207,23 @@ onBeforeUnmount(() => {
               class="brand-filter"
               aria-label="品牌筛选"
             >
-              <strong>品牌</strong>
-              <div class="chip-row brand-chip-row">
+              <div class="brand-filter-head">
+                <strong>品牌</strong>
+                <button
+                  v-if="hasMoreCatalogBrands"
+                  type="button"
+                  class="brand-filter-toggle"
+                  :aria-expanded="brandFilterExpanded"
+                  aria-controls="brand-filter-options"
+                  @click="toggleBrandFilter"
+                >
+                  {{ brandFilterExpanded ? '收起' : `展开全部（${catalog.brands.length}）` }}
+                </button>
+              </div>
+              <div
+                id="brand-filter-options"
+                class="chip-row brand-chip-row"
+              >
                 <button
                   type="button"
                   class="chip"
@@ -1061,7 +1234,7 @@ onBeforeUnmount(() => {
                   全部品牌
                 </button>
                 <button
-                  v-for="brandOption in catalog.brands"
+                  v-for="brandOption in visibleCatalogBrands"
                   :key="brandOption"
                   type="button"
                   class="chip"
@@ -1155,7 +1328,7 @@ onBeforeUnmount(() => {
                 FAVORITES
               </p>
               <h2>我的收藏 <span class="count">{{ favorites.length }}</span></h2>
-              <p>收藏仅保存在当前设备，用于快速回看展示商品。</p>
+              <p>{{ customerLoggedIn ? '收藏保存在当前账号，可在其他设备登录后同步查看。' : '登录后可查看当前账号收藏的商品。' }}</p>
             </div>
             <div
               v-if="favoritesLoading"
@@ -1181,12 +1354,27 @@ onBeforeUnmount(() => {
               />
             </div>
             <div
+              v-else-if="!customerLoggedIn"
+              class="empty-state favorites-empty"
+            >
+              <span class="empty-icon">♡</span>
+              <strong>登录后查看收藏</strong>
+              <span>收藏会保存在当前账号内，登录后自动同步。</span>
+              <button
+                type="button"
+                class="button primary"
+                @click="goService"
+              >
+                去登录
+              </button>
+            </div>
+            <div
               v-else
               class="empty-state favorites-empty"
             >
               <span class="empty-icon">♡</span>
               <strong>还没有收藏商品</strong>
-              <span>在商品卡片或详情页点按爱心即可收藏。</span>
+              <span>在商品卡片或详情页点按爱心即可收藏到当前账号。</span>
               <button
                 type="button"
                 class="button primary"
@@ -1205,7 +1393,7 @@ onBeforeUnmount(() => {
                 CART & CHECKOUT
               </p>
               <h2>购物车 <span class="count">{{ cartCount }}</span></h2>
-              <p>客服确认订单后可付款；发货与配送信息将在订单中跟踪。</p>
+              <p>有库存即可下单；下单后库存为你保留 15 分钟，超时未付款将自动取消并释放库存。</p>
             </div>
             <div
               v-if="!customerLoggedIn"
@@ -1274,39 +1462,7 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
                 <div
-                  v-if="activeOrder.status === 'PENDING_CONFIRMATION'"
-                  class="notice order-waiting-confirmation"
-                >
-                  <strong>订单已提交，等待客服确认</strong>
-                  <p>客服确认商品与配送信息后，你就可以在这里完成付款。</p>
-                  <p
-                    v-if="paymentError"
-                    class="notice error"
-                    role="alert"
-                  >
-                    {{ paymentError }}
-                  </p>
-                  <div class="order-confirmation-actions">
-                    <button
-                      type="button"
-                      class="text-button"
-                      :disabled="paymentBusy"
-                      @click="refreshActiveOrder"
-                    >
-                      {{ paymentBusy ? '正在刷新…' : '刷新订单状态' }}
-                    </button>
-                    <button
-                      type="button"
-                      class="text-button"
-                      :disabled="paymentBusy"
-                      @click="cancelActiveOrder"
-                    >
-                      取消订单
-                    </button>
-                  </div>
-                </div>
-                <div
-                  v-else-if="activeOrder.status === 'PENDING_PAYMENT'"
+                  v-if="activeOrder.status === 'PENDING_PAYMENT'"
                   class="payment-box"
                 >
                   <div class="payment-heading">
@@ -1318,11 +1474,23 @@ onBeforeUnmount(() => {
                       class="tag"
                     >不会真实扣款</span>
                   </div>
+                  <p
+                    v-if="reservationCountdown"
+                    class="reservation-countdown"
+                    :class="{ expired: reservationCountdown.expired }"
+                    role="status"
+                  >
+                    {{
+                      reservationCountdown.expired
+                        ? '付款时限已到，库存正在释放，请刷新订单状态确认'
+                        : `剩余付款时间 ${reservationCountdown.text}（库存保留至 ${reservationCountdown.deadline}）`
+                    }}
+                  </p>
                   <p class="muted">
                     {{
                       home.paymentDriver === 'alipay'
-                        ? '将跳转支付宝收银台完成付款；返回后可刷新订单状态。'
-                        : '点击下方按钮模拟支付成功；失败可再次发起支付。'
+                        ? '将跳转支付宝收银台完成付款；返回后可刷新订单状态。请在 15 分钟内完成付款，超时库存将自动释放。'
+                        : '点击下方按钮模拟支付成功；失败可再次发起支付。请在 15 分钟内完成付款，超时订单将自动取消并释放库存。'
                     }}
                   </p>
                   <p
@@ -1345,6 +1513,14 @@ onBeforeUnmount(() => {
                           ? '前往支付宝付款'
                           : '模拟支付成功'
                     }}
+                  </button>
+                  <button
+                    type="button"
+                    class="text-button"
+                    :disabled="paymentBusy"
+                    @click="refreshActiveOrder"
+                  >
+                    {{ paymentBusy ? '正在刷新…' : '刷新订单状态' }}
                   </button>
                   <button
                     type="button"
@@ -1483,6 +1659,17 @@ onBeforeUnmount(() => {
               </template>
 
               <template v-else-if="cartItems.length">
+                <p
+                  v-if="unavailableCartItems.length"
+                  class="notice error cart-unavailable-notice"
+                  role="alert"
+                >
+                  以下商品暂不可结算，请先删除或调整数量：{{
+                    unavailableCartItems
+                      .map((item) => `${item.product.name}（${item.unavailableReason ?? '暂不可购买'}）`)
+                      .join('、')
+                  }}
+                </p>
                 <div class="cart-item-list">
                   <article
                     v-for="item in cartItems"
@@ -1515,7 +1702,18 @@ onBeforeUnmount(() => {
                           >
                             −
                           </button>
-                          <span>{{ item.quantity }}</span>
+                          <input
+                            class="cart-qty-input"
+                            type="text"
+                            inputmode="numeric"
+                            pattern="[0-9]*"
+                            autocomplete="off"
+                            :value="item.quantity"
+                            :disabled="cartItemBusy === item.productId"
+                            :aria-label="`${item.product.name} 数量`"
+                            @change="commitCartQuantity(item, $event)"
+                            @keydown.enter.prevent="submitCartQuantity(item, $event)"
+                          >
                           <button
                             type="button"
                             :disabled="cartItemBusy === item.productId || item.quantity >= 99"

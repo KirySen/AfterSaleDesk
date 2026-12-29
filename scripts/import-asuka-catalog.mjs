@@ -278,7 +278,8 @@ async function main() {
         productsWithoutImages: noImageCount,
         existingImportedProducts: existingImportedCount,
         storefrontSalesEnabledBeforeImport: settings.onlineSalesEnabled,
-        availabilityForImportedProducts: 'INQUIRY',
+        availabilityForImportedProducts: 'IN_STOCK',
+        stockForImportedProducts: 100,
         onlineSaleEligibleForImportedProducts: APPROVE_ONLINE_SALE,
         storefrontSalesAfterImport: false,
       },
@@ -350,7 +351,8 @@ async function main() {
           spec: product.spec,
           referencePrice: product.referencePrice,
           currency: 'JPY',
-          availability: 'INQUIRY',
+          availability: 'IN_STOCK',
+          stock: 100,
           onlineSaleEligible: APPROVE_ONLINE_SALE,
           imageUrl: product.imageUrl,
           gallery: product.gallery,
@@ -445,7 +447,7 @@ async function main() {
     throw new Error('Post-import safety verification failed');
   }
   console.log(
-    `[complete] ${importedCount} products imported, all inquiry-only; storefront online sales disabled`,
+    `[complete] ${importedCount} products imported with IN_STOCK display and stock 100; storefront online sales disabled`,
   );
 }
 

@@ -95,6 +95,7 @@ const productForm = reactive({
   currency: 'CNY',
   availability: 'IN_STOCK' as ProductAvailability,
   onlineSaleEligible: false,
+  stock: 0,
   imageUrl: '',
   gallery: '',
   tags: '',
@@ -116,6 +117,9 @@ const productCartBlockers = computed(() => {
     blockers.push('展示状态为“咨询可选”');
   } else if (productForm.availability === 'SOLD_OUT') {
     blockers.push('展示状态为“暂时售罄”');
+  }
+  if (!Number.isFinite(Number(productForm.stock)) || Number(productForm.stock) <= 0) {
+    blockers.push('库存为 0');
   }
   if (!settings.onlineSales.checkoutAvailable) {
     blockers.push('商城线上交易总开关未开放');
@@ -443,6 +447,7 @@ function openProductDialog(product?: StorefrontProductRecord) {
   productForm.currency = product?.currency ?? 'CNY';
   productForm.availability = product?.availability ?? 'IN_STOCK';
   productForm.onlineSaleEligible = product?.onlineSaleEligible ?? false;
+  productForm.stock = product?.stock ?? 0;
   productForm.imageUrl = product?.imageUrl ?? '';
   productForm.gallery = (product?.gallery ?? []).join('\n');
   productForm.tags = (product?.tags ?? []).join(', ');
@@ -522,6 +527,14 @@ async function saveProduct() {
     }
     referencePrice = numeric;
   }
+  if (
+    !Number.isFinite(Number(productForm.stock)) ||
+    !Number.isInteger(Number(productForm.stock)) ||
+    Number(productForm.stock) < 0
+  ) {
+    ElMessage.warning('库存必须为非负整数');
+    return;
+  }
   productSaving.value = true;
   productFormError.value = '';
   try {
@@ -546,6 +559,7 @@ async function saveProduct() {
       currency: productForm.currency.trim() || 'CNY',
       availability: productForm.availability,
       onlineSaleEligible: productForm.onlineSaleEligible,
+      stock: Number(productForm.stock),
       imageUrl: productForm.imageUrl.trim(),
       gallery,
       tags,
@@ -870,6 +884,20 @@ onMounted(async () => {
           >
             <template #default="{ row }">
               {{ row.currency }} {{ formatPrice(row.referencePrice) }}
+            </template>
+          </el-table-column>
+          <el-table-column
+            label="库存"
+            width="90"
+          >
+            <template #default="{ row }">
+              <el-tag
+                size="small"
+                :type="Number(row.stock) > 0 ? 'success' : 'warning'"
+                effect="plain"
+              >
+                {{ row.stock ?? 0 }}
+              </el-tag>
             </template>
           </el-table-column>
           <el-table-column
@@ -1397,6 +1425,14 @@ onMounted(async () => {
           <el-input
             v-model.trim="productForm.currency"
             maxlength="8"
+          />
+        </el-form-item>
+        <el-form-item label="库存">
+          <el-input-number
+            v-model="productForm.stock"
+            :min="0"
+            :max="999999"
+            :step="1"
           />
         </el-form-item>
         <el-form-item label="排序">

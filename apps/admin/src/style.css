@@ -23,6 +23,7 @@ a { color: inherit; text-decoration: none; }
 .admin-brand { display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 7px; color: #202b3c; font-size: 15px; letter-spacing: -.3px; }
 .admin-brand b { font-weight: 700; }
 .admin-brand-mark { display: grid; width: 31px; height: 31px; place-items: center; color: white; font-weight: 700; background: #4263eb; border-radius: 9px; box-shadow: 0 5px 12px #4263eb30; }
+.admin-brand-mark svg { width: 19px; height: 19px; display: block; }
 .workspace-label { margin: 39px 9px 11px; color: #a4afbd; font-size: 9px; font-weight: 700; letter-spacing: 1.4px; }
 .side-nav { display: grid; gap: 5px; }
 .side-nav a { display: flex; align-items: center; gap: 12px; min-height: 41px; padding: 0 11px; color: #718096; border-radius: 8px; font-size: 12px; transition: background .15s, color .15s; }

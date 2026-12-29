@@ -24,7 +24,7 @@
 - [x] AI 售后助手后端：知识库 FAQ 检索与引用、回复草稿、工单摘要、优先级建议（规则兜底）
 - [x] 第一版：ERP 只读订单同步（Mock / 通用 HTTP 适配器）、订单中心、售后处理流程、客户 360 与内部备注、人工回访任务、扩展运营报表
 - [x] 自有品牌移动端商品展示 H5：公告轮播、主推/精选/热销商品、分类导览、搜索、商品详情、本地收藏、人工服务与售后入口
-- [x] 品牌商城内容管理与完整线上交易：购物车、下单、模拟支付、运费/满包邮规则、收货地址、发货物流、确认收货、退款与订单管理；受书面合规结论与平台开关双重约束
+- [x] 品牌商城内容管理与完整线上交易：购物车、下单即原子预占库存 15 分钟、超时自动释放、模拟支付、运费/满包邮规则、收货地址、发货物流、确认收货、退款与订单管理；受书面合规结论与平台开关双重约束
 - [x] 消费者邮箱验证码注册（租户内邮箱唯一、哈希验证码、过期/尝试次数/冷却/限流/一次性消费、RLS 挑战表）与手机号 + 密码登录互通
 - [x] 品牌商城管理端修复（Element Plus 弹窗/开关/标签页/加载指令等补全与失败回退提示）及 H5/工单详情响应式样式整改、最小浏览器回归测试
 - [ ] AI 效果评测脚本（需配置模型提供方并补充真实评测；管理端工单详情与消费者 H5 已接入知识库问答）
@@ -129,7 +129,7 @@ EMAIL_CODE_MAX_ATTEMPTS=5
 
 - 已授权图片归档工具：`node scripts/import-asuka-leaf-images.mjs --dry-run` 检查来源数据；移除 `--dry-run` 后将图片与来源映射保存在 `imports/asuka-leaf/`。图片文件约 0.8 GiB，归档目录不进入 Git。
 - `node scripts/import-asuka-catalog.mjs` 先预览目标租户的导入计划；确认后使用 `node scripts/import-asuka-catalog.mjs --apply --tenant=demo-store` 导入公开商品、分类与本地图片引用。只有逐项审核获批后，才显式添加 `--approve-online-sale`。
-- 导入会把旧演示商品/分类保留但停用；商品仍设为 `INQUIRY`，且商户线上销售总开关保持关闭。审核获批时，`--approve-online-sale` 才会将导入商品 `onlineSaleEligible` 设为 `true`；该标记本身不会开启商户交易总开关。
+- 导入会把旧演示商品/分类保留但停用；导入商品展示状态设为 `IN_STOCK`（现货展示）并默认库存 100，且商户线上销售总开关保持关闭。审核获批时，`--approve-online-sale` 才会将导入商品 `onlineSaleEligible` 设为 `true`；该标记本身不会开启商户交易总开关。
 - 图片由本地媒体目录通过 `GET /api/v1/storefront-media/:filename` 提供，使用内容哈希文件名和长期缓存；Compose 需持久保留 `imports/asuka-leaf/images/` 目录。
 - 管理端商品编辑支持上传 JPEG、PNG、WebP 图片（单张最大 5 MB）；图片保存到同一媒体目录并自动加入商品图集，需管理员登录。
 
@@ -197,26 +197,26 @@ ERP 适配器：
 移动端 H5 提供自有品牌商城、购物车、在线下单、模拟支付、配送地址与会员售后中心：
 
 - 首页：公告栏与弹窗轮播、主推商品、交易与配送说明、服务亮点、分类导览、精选/热销商品卡片、营业/服务时间与客服入口。
-- 商品：分类筛选、关键词搜索、商品详情与同分类推荐、本地收藏；线上交易开启时，可购买商品（有销售价且非售罄/仅咨询）支持加入购物车。
-- 购物车与结算（需登录消费者账户）：修改数量、移除/清空、商品小计、运费/满额包邮计算、收货人/手机号/收货地址、提交订单。本地开发环境在 mock 支付下默认启用个人学习模式，可用有价格且可售的全部商品练习购物和模拟付款，不会真实扣款；生产环境及支付宝真实支付会强制要求商品逐件显式标记为非烟草且获准线上销售。订单先进入待客服确认状态，确认前不会创建支付单；客服确认后买家才能付款。
-- 订单与配送：订单状态流转 `PENDING_CONFIRMATION → PENDING_PAYMENT → PAID → SHIPPED → COMPLETED`（未确认/待付款时可 `CANCELLED`，已付款后可 `REFUNDED`）；管理员或客服坐席可在管理端订单详情确认订单并通知买家付款，管理员可登记物流公司/单号发货、标记完成、执行模拟退款；消费者可在 H5 服务页查看订单详情、支付记录、物流轨迹并确认收货。
-- 管理端「品牌商城」：商品管理（上下架、精选、销售单价、规格、标签）、分类管理、公告管理、品牌首屏、配送与运费设置、合规交易设置，所有写操作记录审计日志。
+- 商品：分类筛选、品牌筛选（品牌较多时默认折叠，可展开全部/收起）、关键词搜索、商品详情与同分类推荐、账号收藏（登录后保存在消费者账号并在不同设备同步）；线上交易开启时，有库存且可购买的商品（有销售价、非售罄/仅咨询且库存大于 0）支持加入购物车，商品卡片与详情展示库存。
+- 购物车与结算（需登录消费者账户）：数量输入框可直接输入并配合加减按钮调整、每次增减立即校验实时库存（超出库存的已有数量仍可减少以恢复合法数量）、移除/清空、商品小计、运费/满额包邮计算、收货人/手机号/收货地址、提交订单。本地开发环境在 mock 支付下默认启用个人学习模式，可用有价格且可售的全部商品练习购物和模拟付款，不会真实扣款；生产环境及支付宝真实支付会强制要求商品逐件显式标记为非烟草且获准线上销售。提交订单时直接创建待付款订单并原子预占库存 15 分钟；任一商品库存不足则整单失败，不创建订单、不扣减任何库存且保留购物车，并明确提示商品、需求数量和可用数量。
+- 订单与配送：新订单状态流转 `PENDING_PAYMENT → PAID → SHIPPED → COMPLETED`（待付款时可 `CANCELLED`，已付款后可 `REFUNDED`），不再需要客服确认。下单即按固定商品顺序用数据库条件更新原子预占库存；15 分钟内支付成功则确认预占、不再重复扣库存；用户取消或超时未付款由定时任务自动取消并释放预占库存，释放操作幂等且只执行一次。管理员可登记物流公司/单号发货（发货不再重复扣库存）、标记完成、执行模拟退款；消费者可在 H5 服务页查看订单详情、付款倒计时、支付记录、物流轨迹并确认收货。
+- 管理端「品牌商城」：商品管理（上下架、精选、销售单价、库存、规格、标签）、分类管理、公告管理、品牌首屏、配送与运费设置、合规交易设置，所有写操作记录审计日志。商品库存默认为 0，库存为 0 时不可加购；结算预占与取消/超时释放均记录在订单上，重复支付确认、重复取消或重复释放不会多加或重复扣减库存。
 
 交易门禁与支付边界：
 
 - 商户开启线上交易必须填写目标市场与书面合规结论编号/存档引用，且平台运行时开关 `STOREFRONT_ONLINE_SALES_ENABLED=true`；两者同时满足时公开首页返回 `onlineSales.enabled=true` 与 `checkoutAvailable=true`，才开放购物车、下单、支付与配送流程。任一条件不满足时保持展示模式（`checkoutAvailable=false`），公开接口不返回合规引用编号。
 - 支付当前使用可替换的 `PaymentGateway` 抽象与本地沙箱适配器 `MockPaymentGateway`（`PAYMENT_DRIVER=mock`）：实现支付单 PENDING/PAID/FAILED/CANCELLED/REFUNDED、幂等确认、失败重试与退款，但**不会产生真实扣款**。生产上线前必须替换为真实支付渠道适配器并完成目标市场合规确认。
 - 运费由店铺设置中的统一运费与满额包邮门槛计算；订单保存收货人、手机号、收货地址、物流公司/单号与发货/完成时间，发货后 H5 订单详情显示物流信息并可查询快递100轨迹。
-- 管理端「品牌商城」已补齐 Element Plus 弹窗、开关、标签页、数字输入、日期选择与加载指令/样式；编辑/删除/上下架/精选以服务端返回值为准，失败时回退开关并显示具体错误，分类下仍有商品时删除提示先移走或删除商品（保留 409 `CATEGORY_HAS_PRODUCTS`，不级联删除商品）。
+- 管理端「品牌商城」已补齐 Element Plus 弹窗、开关、标签页、数字输入、日期选择与加载指令/样式；编辑/删除/上下架/精选以服务端返回值为准，失败时回退开关并显示具体错误，分类下仍有商品时删除提示先移走或删除商品（保留 409 `CATEGORY_HAS_PRODUCTS`，不级联删除商品）。结算库存不足返回 409 `INSUFFICIENT_STOCK` 与逐项需求/可用数量明细，整单回滚。
 - 公开接口仅返回已上架且所属分类启用的商品、启用的分类与公告；不返回合规引用或跨租户敏感字段。
 - `StorefrontSetting`、`ProductCategory`、`Product`、`StorefrontAnnouncement`、`CartItem`、`Payment` 均带 `tenantId` 并启用 PostgreSQL RLS；订单、支付与购物车操作按消费者本人和租户隔离。
 
 主要接口：
 
 - 公开：`GET /api/v1/storefront/:tenantRef/home`、`GET /api/v1/storefront/:tenantRef/categories`、`GET /api/v1/storefront/:tenantRef/products`、`GET /api/v1/storefront/:tenantRef/products/:slugOrId`（`tenantRef` 支持租户 slug 或 ID）。
-- 消费者购物车与交易（需消费者 Bearer 登录）：`GET/DELETE /api/v1/storefront/:tenantRef/customer/cart`、`POST/PATCH/DELETE /api/v1/storefront/:tenantRef/customer/cart/items[...]`、`POST /api/v1/storefront/:tenantRef/customer/orders`、`POST .../orders/:id/payments`、`POST .../orders/:id/payments/:paymentId/confirm`、`POST .../orders/:id/cancel`、`POST .../orders/:id/confirm-receipt`。仅 `PENDING_PAYMENT` 状态（客服确认后）允许创建支付单。
-- 客服/管理员订单确认：`POST /api/v1/storefront-admin/orders/:id/confirm`；仅管理员和客服坐席可调用，确认操作幂等并记录审计日志。
-- 支付宝异步通知：`POST /api/v1/storefront/payments/alipay/notify`；服务端验签并核对订单号、金额后才会将订单置为已支付，消费者不能通过前端接口伪造付款成功。
+- 消费者购物车与交易（需消费者 Bearer 登录）：`GET/DELETE /api/v1/storefront/:tenantRef/customer/cart`、`POST/PATCH/DELETE /api/v1/storefront/:tenantRef/customer/cart/items[...]`、`POST /api/v1/storefront/:tenantRef/customer/orders`、`POST .../orders/:id/payments`、`POST .../orders/:id/payments/:paymentId/confirm`、`POST .../orders/:id/cancel`、`POST .../orders/:id/confirm-receipt`。下单直接返回 `PENDING_PAYMENT` 订单与 15 分钟库存保留截止时间；仅未过期的 `PENDING_PAYMENT` 状态允许创建或确认支付单，超时返回 409 `ORDER_EXPIRED` 并由后台任务释放库存。
+- 库存预占释放任务：API 启动后按 `STOREFRONT_STOCK_RELEASE_INTERVAL_MS`（默认 30000 毫秒，设为 0 可关闭）周期扫描 `PENDING_PAYMENT` 且预占到期的订单，批量取消并幂等恢复库存；支付宝验签通知也会在到账前校验预占是否过期。
+- 支付宝异步通知：`POST /api/v1/storefront/payments/alipay/notify`；服务端验签并核对订单号、金额后才会将订单置为已支付，消费者不能通过前端接口伪造付款成功；真实支付成功只确认订单与支付状态，不重复扣减库存。
 - 管理员：`GET/PATCH /api/v1/storefront-admin/settings`，`GET/POST/PATCH/DELETE /api/v1/storefront-admin/categories|products|announcements`，`POST /api/v1/storefront-admin/orders/:id/ship|complete|refund`。
 - 消费者订单查询：`GET /api/v1/customer/orders`、`GET /api/v1/customer/orders/:id`（含支付、配送、物流字段）。
 - 消费者物流轨迹：`GET /api/v1/storefront/:tenantRef/customer/orders/:orderId/tracking`（需消费者 Bearer 登录；仅可查询本人已发货订单）。
@@ -255,7 +255,7 @@ npm run build:admin
 npm run test:ui
 ```
 
-- 浏览器回归测试（`npm run test:ui`）使用 Playwright + 本机 Google Chrome（不额外下载浏览器内核），自动启动本地 API（主库）、Admin 与 H5 Vite 服务，覆盖：管理端商品/分类/公告编辑后刷新持久化、删除后消失、Slug 冲突表单错误提示、分类非空删除提示；管理员确认订单后付款、发货与模拟退款；H5 登录、加入购物车、数量/运费结算、收货地址下单、等待客服确认、确认后模拟支付、确认收货。运行前需有已迁移/Seed 的主库和 `apps/api/.env` 中的管理员/消费者凭证；可通过 `E2E_TENANT_SLUG`、`E2E_ADMIN_EMAIL`、`E2E_ADMIN_PASSWORD`、`E2E_ADMIN_TENANT_ID`、`E2E_CUSTOMER_PHONE`、`E2E_CUSTOMER_PASSWORD` 覆盖。
+- 浏览器回归测试（`npm run test:ui`）使用 Playwright + 本机 Google Chrome（不额外下载浏览器内核），自动启动本地 API（主库）、Admin 与 H5 Vite 服务，覆盖：管理端商品/分类/公告编辑后刷新持久化、删除后消失、Slug 冲突表单错误提示、分类非空删除提示；有库存直接下单并显示付款倒计时、模拟支付、管理员发货与模拟退款；H5 登录、加入购物车、数量/运费结算、收货地址下单、直接付款、确认收货。运行前需有已迁移/Seed 的主库和 `apps/api/.env` 中的管理员/消费者凭证；可通过 `E2E_TENANT_SLUG`、`E2E_ADMIN_EMAIL`、`E2E_ADMIN_PASSWORD`、`E2E_ADMIN_TENANT_ID`、`E2E_CUSTOMER_PHONE`、`E2E_CUSTOMER_PASSWORD` 覆盖。
 - 支付宝实收需在 `apps/api/.env` 配置 `PAYMENT_DRIVER=alipay`、支付宝应用 ID/应用私钥/支付宝公钥、HTTPS 异步通知 URL 和 H5 返回 URL。签约、网站备案与收款结算账户须由商户在支付宝开放平台完成审核和绑定；本项目不会也不能将个人账户强行设为收款账户。未完整配置支付宝时服务启动失败，不会以 mock 假冒真实收款。退款操作调用支付宝接口。
 - 本地个人学习模式仅在非生产、非测试环境且 `PAYMENT_DRIVER=mock` 时生效；设置 `STOREFRONT_LEARNING_MODE=false` 可关闭。`NODE_ENV=production` 或支付宝真实支付会自动关闭该模式并恢复商品资格限制。
 - 视觉/响应式核验：在本地 API、H5、Admin 运行时执行 `node scripts/browser-visual-check.cjs`（Compose 可通过 `H5_URL=http://localhost ADMIN_URL=http://localhost/admin API_URL=http://localhost/api/v1` 指向容器），会检查 H5 首页/商品详情/注册/购物车/结算页在 320/375/430px、商城与工单详情在 1280/768/375px 的横向溢出、重叠、弹窗高度、字段/按钮可见性并生成 `docs/verification/browser-verification.md` 与截图（含 H5 购物车、结算截图）。

@@ -54,6 +54,24 @@ describe('ApiExceptionFilter', () => {
     });
   });
 
+  it('preserves structured details on client errors', () => {
+    new ApiExceptionFilter().catch(
+      new BadRequestException({
+        code: 'INSUFFICIENT_STOCK',
+        message: '库存不足',
+        details: { items: [{ productId: 'p1', requested: 2, available: 1 }] },
+      }),
+      host,
+    );
+
+    expect(responseBody).toMatchObject({
+      statusCode: 400,
+      code: 'INSUFFICIENT_STOCK',
+      message: '库存不足',
+      details: { items: [{ productId: 'p1', requested: 2, available: 1 }] },
+    });
+  });
+
   it('maps known Prisma conflicts to a stable response', () => {
     const error = new Prisma.PrismaClientKnownRequestError('duplicate', {
       code: 'P2002',

@@ -4,7 +4,10 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -40,6 +43,8 @@ const DEFAULT_FREE_SHIPPING_THRESHOLD = new Prisma.Decimal('199.00');
 const DEFAULT_SHIPPING_NOTICE =
   '下单后 48 小时内发货，发货后可在订单详情查询物流轨迹。';
 const MAX_CART_QUANTITY = 99;
+const STOCK_RESERVATION_TTL_MS = 15 * 60 * 1000;
+const DEFAULT_STOCK_RELEASE_INTERVAL_MS = 30_000;
 
 interface TenantRef {
   id: string;
@@ -71,13 +76,41 @@ const adminOrderInclude = {
 } satisfies Prisma.OrderInclude;
 
 @Injectable()
-export class StorefrontCommerceService {
+export class StorefrontCommerceService
+  implements OnModuleInit, OnModuleDestroy
+{
+  private readonly logger = new Logger(StorefrontCommerceService.name);
+  private stockReleaseTimer?: NodeJS.Timeout;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
     @Inject(PAYMENT_GATEWAY)
     private readonly paymentGateway: PaymentGateway,
   ) {}
+
+  onModuleInit() {
+    const configured = Number(
+      this.config.get<string>('STOREFRONT_STOCK_RELEASE_INTERVAL_MS') ??
+        DEFAULT_STOCK_RELEASE_INTERVAL_MS,
+    );
+    if (!Number.isFinite(configured) || configured <= 0) return;
+    this.stockReleaseTimer = setInterval(() => {
+      void this.releaseExpiredStockReservations().catch((error) => {
+        this.logger.error(
+          `释放超时库存失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    }, configured);
+    this.stockReleaseTimer.unref?.();
+  }
+
+  onModuleDestroy() {
+    if (this.stockReleaseTimer) {
+      clearInterval(this.stockReleaseTimer);
+      this.stockReleaseTimer = undefined;
+    }
+  }
 
   get paymentDriver() {
     return this.paymentGateway.driver;
@@ -112,7 +145,7 @@ export class StorefrontCommerceService {
         include: { category: true },
       });
       if (!product) throw new NotFoundException('Product not found');
-      const reason = this.unavailableReason(product);
+      const reason = this.productBlockReason(product);
       if (reason) {
         throw new BadRequestException({
           code: 'PRODUCT_NOT_PURCHASABLE',
@@ -141,6 +174,25 @@ export class StorefrontCommerceService {
         throw new BadRequestException({
           code: 'CART_QUANTITY_LIMIT',
           message: `单件商品最多购买 ${MAX_CART_QUANTITY} 件`,
+        });
+      }
+      if (nextQuantity > product.stock) {
+        throw new ConflictException({
+          code: 'INSUFFICIENT_STOCK',
+          message:
+            product.stock <= 0
+              ? `库存不足：${product.name} 当前已无库存`
+              : `库存不足：${product.name} 当前可用 ${product.stock} 件`,
+          details: {
+            items: [
+              {
+                productId: product.id,
+                name: product.name,
+                requested: nextQuantity,
+                available: product.stock,
+              },
+            ],
+          },
         });
       }
       await this.prisma.cartItem.upsert({
@@ -172,16 +224,60 @@ export class StorefrontCommerceService {
     const tenant = await this.requireTenantCustomer(tenantRef, customer);
     return this.prisma.withTenant(tenant.id, async () => {
       const { setting } = await this.requireCheckoutEnabled(tenant);
-      const updated = await this.prisma.cartItem.updateMany({
-        where: { tenantId: tenant.id, customerId: customer.id, productId },
-        data: { quantity: input.quantity },
+      const row = await this.prisma.cartItem.findUnique({
+        where: {
+          tenantId_customerId_productId: {
+            tenantId: tenant.id,
+            customerId: customer.id,
+            productId,
+          },
+        },
+        include: { product: { include: { category: true } } },
       });
-      if (updated.count !== 1) {
+      if (!row) {
         throw new NotFoundException({
           code: 'CART_ITEM_NOT_FOUND',
           message: '购物车中没有该商品',
         });
       }
+      const reason = this.productBlockReason(row.product);
+      if (reason) {
+        throw new BadRequestException({
+          code: 'PRODUCT_NOT_PURCHASABLE',
+          message: `${row.product.name}：${reason}`,
+        });
+      }
+      if (input.quantity === row.quantity) {
+        return this.buildCart(tenant.id, customer.id, setting);
+      }
+      const stockMessage = (name: string, stock: number) =>
+        stock <= 0
+          ? `库存不足：${name} 当前已无库存，请移除商品`
+          : `库存不足：${name} 当前可用 ${stock} 件，最多可购买 ${stock} 件`;
+      // Quantity may already exceed stock when an admin lowers stock after the
+      // item was added. Always allow decreasing so the user can recover,
+      // while every increase is checked immediately against live stock.
+      const isDecreasing = input.quantity < row.quantity;
+      if (input.quantity > row.product.stock && !isDecreasing) {
+        throw new ConflictException({
+          code: 'INSUFFICIENT_STOCK',
+          message: stockMessage(row.product.name, row.product.stock),
+          details: {
+            items: [
+              {
+                productId: row.product.id,
+                name: row.product.name,
+                requested: input.quantity,
+                available: row.product.stock,
+              },
+            ],
+          },
+        });
+      }
+      await this.prisma.cartItem.update({
+        where: { id: row.id },
+        data: { quantity: input.quantity },
+      });
       return this.buildCart(tenant.id, customer.id, setting);
     });
   }
@@ -232,7 +328,7 @@ export class StorefrontCommerceService {
         });
       }
       for (const row of rows) {
-        const reason = this.unavailableReason(row.product);
+        const reason = this.productBlockReason(row.product);
         if (reason) {
           throw new BadRequestException({
             code: 'PRODUCT_NOT_PURCHASABLE',
@@ -271,6 +367,61 @@ export class StorefrontCommerceService {
         });
       }
 
+      // Reserve every cart item in the same transaction. Conditional updates
+      // let the database serialize concurrent buyers competing for last stock;
+      // any shortage throws and rolls back the whole order (including stock
+      // and cart changes already made in this transaction).
+      const requestedItems = rows
+        .map((row) => ({
+          productId: row.productId,
+          name: row.product.name,
+          quantity: row.quantity,
+        }))
+        .sort((a, b) => a.productId.localeCompare(b.productId));
+      const shortages: Array<{
+        productId: string;
+        name: string;
+        requested: number;
+        available: number;
+      }> = [];
+      for (const item of requestedItems) {
+        const updated = await this.prisma.product.updateMany({
+          where: {
+            tenantId: tenant.id,
+            id: item.productId,
+            stock: { gte: item.quantity },
+          },
+          data: { stock: { decrement: item.quantity } },
+        });
+        if (updated.count !== 1) {
+          const current = await this.prisma.product.findFirst({
+            where: { tenantId: tenant.id, id: item.productId },
+            select: { stock: true },
+          });
+          shortages.push({
+            productId: item.productId,
+            name: item.name,
+            requested: item.quantity,
+            available: Math.max(0, current?.stock ?? 0),
+          });
+        }
+      }
+      if (shortages.length) {
+        const details = shortages
+          .map((item) =>
+            item.available > 0
+              ? `${item.name}（需要 ${item.requested} 件，当前仅剩 ${item.available} 件）`
+              : `${item.name}（需要 ${item.requested} 件，当前已无库存）`,
+          )
+          .join('、');
+        throw new ConflictException({
+          code: 'INSUFFICIENT_STOCK',
+          message: `库存不足，请删除或减少以下商品后重试：${details}`,
+          details: { items: shortages },
+        });
+      }
+
+      const now = new Date();
       const order = await this.prisma.order.create({
         data: {
           tenantId: tenant.id,
@@ -282,9 +433,13 @@ export class StorefrontCommerceService {
           subtotalAmount: subtotal,
           shippingFee,
           currency,
-          status: OrderStatus.PENDING_CONFIRMATION,
+          status: OrderStatus.PENDING_PAYMENT,
           source: 'STOREFRONT',
-          placedAt: new Date(),
+          placedAt: now,
+          stockReservedAt: now,
+          stockReservationExpiresAt: new Date(
+            now.getTime() + STOCK_RESERVATION_TTL_MS,
+          ),
           shippingName: input.shippingName,
           shippingPhone: input.shippingPhone,
           shippingAddress: input.shippingAddress,
@@ -308,6 +463,7 @@ export class StorefrontCommerceService {
           orderNo: order.orderNo,
           itemCount: rows.reduce((sum, row) => sum + row.quantity, 0),
           total: total.toFixed(2),
+          stockReservationExpiresAt: order.stockReservationExpiresAt?.toISOString(),
         },
       );
       return this.presentCustomerOrder(tenant.id, customer.id, order.id);
@@ -320,7 +476,7 @@ export class StorefrontCommerceService {
     orderId: string,
   ) {
     const tenant = await this.requireTenantCustomer(tenantRef, customer);
-    return this.prisma.withTenant(tenant.id, async () => {
+    const result = await this.prisma.withTenant(tenant.id, async () => {
       await this.requireCheckoutEnabled(tenant);
       const order = await this.prisma.order.findFirst({
         where: {
@@ -336,6 +492,12 @@ export class StorefrontCommerceService {
           code: 'ORDER_NOT_PAYABLE',
           message: '当前订单状态不可支付',
         });
+      }
+      if (this.isReservationExpired(order)) {
+        // The background release job cancels the order and restores stock.
+        // Throwing here would roll back the request transaction, so the
+        // request only rejects payment and lets the idempotent job release.
+        return { expired: true as const };
       }
       const orderItems = await this.prisma.orderItem.findMany({
         where: { orderId: order.id, tenantId: tenant.id },
@@ -414,23 +576,33 @@ export class StorefrontCommerceService {
         });
       }
       return {
-        payment: this.presentPayment(payment),
-        order: await this.presentCustomerOrder(
-          tenant.id,
-          customer.id,
-          order.id,
-        ),
-        gateway: {
-          driver: this.paymentGateway.driver,
-          mode: this.paymentGateway.driver === 'alipay' ? 'live' : 'mock',
-          message:
-            this.paymentGateway.driver === 'alipay'
-              ? '将跳转支付宝收银台；付款状态以支付宝验签通知为准'
-              : '本地模拟支付网关不会产生真实扣款',
-          ...(checkoutUrl ? { checkoutUrl } : {}),
+        expired: false as const,
+        data: {
+          payment: this.presentPayment(payment),
+          order: await this.presentCustomerOrder(
+            tenant.id,
+            customer.id,
+            order.id,
+          ),
+          gateway: {
+            driver: this.paymentGateway.driver,
+            mode: this.paymentGateway.driver === 'alipay' ? 'live' : 'mock',
+            message:
+              this.paymentGateway.driver === 'alipay'
+                ? '将跳转支付宝收银台；付款状态以支付宝验签通知为准'
+                : '本地模拟支付网关不会产生真实扣款',
+            ...(checkoutUrl ? { checkoutUrl } : {}),
+          },
         },
       };
     });
+    if (result.expired) {
+      throw new ConflictException({
+        code: 'ORDER_EXPIRED',
+        message: '订单已超过 15 分钟付款时限，库存已释放，请重新下单',
+      });
+    }
+    return result.data;
   }
 
   async confirmPayment(
@@ -441,7 +613,7 @@ export class StorefrontCommerceService {
     input: ConfirmPaymentDto,
   ) {
     const tenant = await this.requireTenantCustomer(tenantRef, customer);
-    return this.prisma.withTenant(tenant.id, async () => {
+    const result = await this.prisma.withTenant(tenant.id, async () => {
       const payment = await this.prisma.payment.findFirst({
         where: {
           id: paymentId,
@@ -468,13 +640,16 @@ export class StorefrontCommerceService {
       if (!order) throw new NotFoundException('Order not found');
       if (payment.status === PaymentStatus.PAID) {
         return {
-          success: true,
-          payment: this.presentPayment(payment),
-          order: await this.presentCustomerOrder(
-            tenant.id,
-            customer.id,
-            order.id,
-          ),
+          expired: false as const,
+          data: {
+            success: true,
+            payment: this.presentPayment(payment),
+            order: await this.presentCustomerOrder(
+              tenant.id,
+              customer.id,
+              order.id,
+            ),
+          },
         };
       }
       if (payment.status !== PaymentStatus.PENDING) {
@@ -489,17 +664,20 @@ export class StorefrontCommerceService {
           message: '当前订单状态不可支付',
         });
       }
+      if (this.isReservationExpired(order)) {
+        return { expired: true as const };
+      }
 
-      const result = await this.paymentGateway.confirmPayment({
+      const gatewayResult = await this.paymentGateway.confirmPayment({
         providerPaymentId: payment.providerPaymentId,
         outcome: input.outcome,
       });
-      if (result.status === 'FAILED') {
+      if (gatewayResult.status === 'FAILED') {
         const failed = await this.prisma.payment.update({
           where: { id: payment.id },
           data: {
             status: PaymentStatus.FAILED,
-            failureReason: result.failureReason ?? '支付失败',
+            failureReason: gatewayResult.failureReason ?? '支付失败',
           },
         });
         await this.writeCustomerAudit(
@@ -510,19 +688,77 @@ export class StorefrontCommerceService {
           { paymentId: failed.id },
         );
         return {
-          success: false,
-          code: 'PAYMENT_FAILED',
-          message: '支付未完成，请重试',
-          payment: this.presentPayment(failed),
-          order: await this.presentCustomerOrder(
-            tenant.id,
-            customer.id,
-            order.id,
-          ),
+          expired: false as const,
+          data: {
+            success: false,
+            code: 'PAYMENT_FAILED',
+            message: '支付未完成，请重试',
+            payment: this.presentPayment(failed),
+            order: await this.presentCustomerOrder(
+              tenant.id,
+              customer.id,
+              order.id,
+            ),
+          },
         };
       }
 
       const now = new Date();
+      // Lock the order first, then the payment, so payment confirmation and
+      // reservation expiry/cancellation always contend in the same order.
+      const orderPaid = await this.prisma.order.updateMany({
+        where: {
+          id: order.id,
+          tenantId: tenant.id,
+          customerId: customer.id,
+          status: OrderStatus.PENDING_PAYMENT,
+          stockReleasedAt: null,
+          OR: [
+            { stockReservationExpiresAt: null },
+            { stockReservationExpiresAt: { gt: now } },
+          ],
+        },
+        data: {
+          status: OrderStatus.PAID,
+          stockReservationExpiresAt: null,
+        },
+      });
+      if (orderPaid.count !== 1) {
+        const [latestOrder, latestPayment] = await Promise.all([
+          this.prisma.order.findUnique({ where: { id: order.id } }),
+          this.prisma.payment.findUnique({ where: { id: payment.id } }),
+        ]);
+        if (
+          latestOrder?.status === OrderStatus.PAID &&
+          latestPayment?.status === PaymentStatus.PAID
+        ) {
+          return {
+            expired: false as const,
+            data: {
+              success: true,
+              payment: this.presentPayment(latestPayment),
+              order: await this.presentCustomerOrder(
+                tenant.id,
+                customer.id,
+                order.id,
+              ),
+            },
+          };
+        }
+        if (latestOrder?.status === OrderStatus.CANCELLED) {
+          return { expired: true as const };
+        }
+        if (
+          latestOrder?.status === OrderStatus.PENDING_PAYMENT &&
+          this.isReservationExpired(latestOrder, now)
+        ) {
+          return { expired: true as const };
+        }
+        throw new ConflictException({
+          code: 'ORDER_NOT_PAYABLE',
+          message: '当前订单状态不可支付或已超时，请刷新后重试',
+        });
+      }
       const paid = await this.prisma.payment.updateMany({
         where: { id: payment.id, status: PaymentStatus.PENDING },
         data: {
@@ -535,36 +771,12 @@ export class StorefrontCommerceService {
         const latest = await this.prisma.payment.findUniqueOrThrow({
           where: { id: payment.id },
         });
-        if (latest.status === PaymentStatus.PAID) {
-          return {
-            success: true,
-            payment: this.presentPayment(latest),
-            order: await this.presentCustomerOrder(
-              tenant.id,
-              customer.id,
-              order.id,
-            ),
-          };
+        if (latest.status !== PaymentStatus.PAID) {
+          throw new ConflictException({
+            code: 'PAYMENT_NOT_PENDING',
+            message: '支付单已失效，请重新发起支付',
+          });
         }
-        throw new ConflictException({
-          code: 'PAYMENT_NOT_PENDING',
-          message: '支付单已失效，请重新发起支付',
-        });
-      }
-      const orderPaid = await this.prisma.order.updateMany({
-        where: {
-          id: order.id,
-          tenantId: tenant.id,
-          customerId: customer.id,
-          status: OrderStatus.PENDING_PAYMENT,
-        },
-        data: { status: OrderStatus.PAID },
-      });
-      if (orderPaid.count !== 1) {
-        throw new ConflictException({
-          code: 'ORDER_NOT_PAYABLE',
-          message: '当前订单状态不可支付',
-        });
       }
       await this.writeCustomerAudit(
         tenant.id,
@@ -577,15 +789,25 @@ export class StorefrontCommerceService {
         where: { id: payment.id },
       });
       return {
-        success: true,
-        payment: this.presentPayment(paidPayment),
-        order: await this.presentCustomerOrder(
-          tenant.id,
-          customer.id,
-          order.id,
-        ),
+        expired: false as const,
+        data: {
+          success: true,
+          payment: this.presentPayment(paidPayment),
+          order: await this.presentCustomerOrder(
+            tenant.id,
+            customer.id,
+            order.id,
+          ),
+        },
       };
     });
+    if (result.expired) {
+      throw new ConflictException({
+        code: 'ORDER_EXPIRED',
+        message: '订单已超过 15 分钟付款时限，库存已释放，请重新下单',
+      });
+    }
+    return result.data;
   }
 
   async processAlipayNotification(params: Record<string, string>) {
@@ -613,10 +835,10 @@ export class StorefrontCommerceService {
       return false;
     }
     return this.prisma.withTenant(matched.tenantId, async () => {
-      const payment = await this.prisma.payment.findUnique({
+      let payment = await this.prisma.payment.findUnique({
         where: { id: matched.id },
       });
-      const order = await this.prisma.order.findUnique({
+      let order = await this.prisma.order.findUnique({
         where: { id: matched.order.id },
       });
       if (!payment || !order) {
@@ -647,16 +869,67 @@ export class StorefrontCommerceService {
       ) {
         return false;
       }
-      const paidAfterCancellation =
+      const now = new Date();
+      if (
+        order.status === OrderStatus.PENDING_PAYMENT &&
+        this.isReservationExpired(order, now)
+      ) {
+        await this.expireStockReservation(matched.tenantId, order.id, now);
+        payment = await this.prisma.payment.findUnique({
+          where: { id: matched.id },
+        });
+        order = await this.prisma.order.findUnique({
+          where: { id: matched.order.id },
+        });
+        if (!payment || !order) return false;
+        if (payment.status === PaymentStatus.PAID) return true;
+      }
+      let paidAfterCancellation =
         payment.status === PaymentStatus.CANCELLED &&
         order.status === OrderStatus.CANCELLED;
-      if (
-        !paidAfterCancellation &&
-        order.status !== OrderStatus.PENDING_PAYMENT
-      ) {
+      if (!paidAfterCancellation && order.status !== OrderStatus.PENDING_PAYMENT) {
         return false;
       }
-      const now = new Date();
+      if (!paidAfterCancellation) {
+        const orderUpdated = await this.prisma.order.updateMany({
+          where: {
+            id: order.id,
+            tenantId: matched.tenantId,
+            source: 'STOREFRONT',
+            status: OrderStatus.PENDING_PAYMENT,
+            OR: [
+              { stockReservationExpiresAt: null },
+              { stockReservationExpiresAt: { gt: now } },
+            ],
+          },
+          data: {
+            status: OrderStatus.PAID,
+            stockReservationExpiresAt: null,
+          },
+        });
+        if (orderUpdated.count !== 1) {
+          const [latestOrder, latestPayment] = await Promise.all([
+            this.prisma.order.findUnique({ where: { id: order.id } }),
+            this.prisma.payment.findUnique({ where: { id: payment.id } }),
+          ]);
+          if (
+            latestOrder?.status === OrderStatus.PAID &&
+            latestPayment?.status === PaymentStatus.PAID
+          ) {
+            return true;
+          }
+          if (
+            latestOrder?.status === OrderStatus.CANCELLED &&
+            latestPayment?.status === PaymentStatus.CANCELLED
+          ) {
+            order = latestOrder;
+            payment = latestPayment;
+            paidAfterCancellation = true;
+          } else {
+            throw new ConflictException('支付宝通知已验签，但订单状态已变化');
+          }
+        }
+      }
       const paymentUpdated = await this.prisma.payment.updateMany({
         where: { id: payment.id, status: payment.status },
         data: {
@@ -670,19 +943,6 @@ export class StorefrontCommerceService {
           where: { id: payment.id },
         });
         return latest?.status === PaymentStatus.PAID;
-      }
-      if (!paidAfterCancellation) {
-        const orderUpdated = await this.prisma.order.updateMany({
-          where: {
-            id: order.id,
-            tenantId: matched.tenantId,
-            status: OrderStatus.PENDING_PAYMENT,
-          },
-          data: { status: OrderStatus.PAID },
-        });
-        if (orderUpdated.count !== 1) {
-          throw new ConflictException('支付宝通知已验签，但订单状态已变化');
-        }
       }
       await this.prisma.auditLog.create({
         data: {
@@ -731,22 +991,40 @@ export class StorefrontCommerceService {
       ) {
         throw new ConflictException({
           code: 'ORDER_NOT_CANCELLABLE',
-          message: '仅待确认或待付款订单可以直接取消',
+          message: '仅待付款订单可以直接取消',
         });
       }
-      await this.prisma.order.updateMany({
+      const now = new Date();
+      const hasReservedStock =
+        Boolean(order.stockReservedAt) && !order.stockReleasedAt;
+      const cancelled = await this.prisma.order.updateMany({
         where: {
           id: order.id,
           tenantId: tenant.id,
-          status: {
-            in: [
-              OrderStatus.PENDING_CONFIRMATION,
-              OrderStatus.PENDING_PAYMENT,
-            ],
-          },
+          status: order.status,
+          stockReleasedAt: order.stockReleasedAt,
         },
-        data: { status: OrderStatus.CANCELLED },
+        data: {
+          status: OrderStatus.CANCELLED,
+          ...(hasReservedStock ? { stockReleasedAt: now } : {}),
+        },
       });
+      if (cancelled.count !== 1) {
+        const latest = await this.prisma.order.findFirst({
+          where: { id: order.id, tenantId: tenant.id },
+          select: { status: true },
+        });
+        if (latest?.status === OrderStatus.CANCELLED) {
+          return this.presentCustomerOrder(tenant.id, customer.id, order.id);
+        }
+        throw new ConflictException({
+          code: 'ORDER_NOT_CANCELLABLE',
+          message: '订单状态已发生变化，请刷新后重试',
+        });
+      }
+      if (hasReservedStock) {
+        await this.restoreReservedStock(tenant.id, order.id);
+      }
       await this.prisma.payment.updateMany({
         where: {
           tenantId: tenant.id,
@@ -760,7 +1038,7 @@ export class StorefrontCommerceService {
         customer.id,
         'STOREFRONT_ORDER_CANCELLED',
         order.id,
-        { orderNo: order.orderNo },
+        { orderNo: order.orderNo, stockReleased: hasReservedStock },
       );
       return this.presentCustomerOrder(tenant.id, customer.id, order.id);
     });
@@ -823,10 +1101,14 @@ export class StorefrontCommerceService {
       }
       await Promise.all(photos.map((photo) => this.validateShippingPhoto(photo)));
       return await this.prisma.withTenant(actor.tenantId, async () => {
-        const order = await this.findStorefrontOrderForAdmin(
-          actor.tenantId,
-          orderId,
-        );
+        const order = await this.prisma.order.findFirst({
+          where: {
+            id: orderId,
+            tenantId: actor.tenantId,
+            source: 'STOREFRONT',
+          },
+        });
+        if (!order) throw new NotFoundException('Order not found');
         if (order.status !== OrderStatus.PAID) {
           throw new ConflictException({
             code: 'ORDER_NOT_SHIPPABLE',
@@ -938,52 +1220,6 @@ export class StorefrontCommerceService {
     }
   }
 
-  async confirmOrder(actor: AuthenticatedUser, orderId: string) {
-    return this.prisma.withTenant(actor.tenantId, async () => {
-      const order = await this.findStorefrontOrderForAdmin(
-        actor.tenantId,
-        orderId,
-      );
-      if (order.status === OrderStatus.PENDING_PAYMENT) {
-        return this.loadAdminOrder(actor.tenantId, order.id);
-      }
-      if (order.status !== OrderStatus.PENDING_CONFIRMATION) {
-        throw new ConflictException({
-          code: 'ORDER_NOT_CONFIRMABLE',
-          message: '仅待客服确认的订单可以确认付款',
-        });
-      }
-      const updated = await this.prisma.order.updateMany({
-        where: {
-          id: order.id,
-          tenantId: actor.tenantId,
-          status: OrderStatus.PENDING_CONFIRMATION,
-        },
-        data: { status: OrderStatus.PENDING_PAYMENT },
-      });
-      if (updated.count !== 1) {
-        const latest = await this.findStorefrontOrderForAdmin(
-          actor.tenantId,
-          order.id,
-        );
-        if (latest.status === OrderStatus.PENDING_PAYMENT) {
-          return this.loadAdminOrder(actor.tenantId, order.id);
-        }
-        throw new ConflictException({
-          code: 'ORDER_NOT_CONFIRMABLE',
-          message: '订单状态已发生变化，请刷新后重试',
-        });
-      }
-      await this.writeAdminAudit(
-        actor,
-        'STOREFRONT_ORDER_CONFIRMED',
-        order.id,
-        { orderNo: order.orderNo },
-      );
-      return this.loadAdminOrder(actor.tenantId, order.id);
-    });
-  }
-
   async completeOrder(actor: AuthenticatedUser, orderId: string) {
     return this.prisma.withTenant(actor.tenantId, async () => {
       const order = await this.findStorefrontOrderForAdmin(
@@ -1082,6 +1318,140 @@ export class StorefrontCommerceService {
     });
   }
 
+  async releaseExpiredStockReservations(now = new Date()) {
+    const expired = await this.prisma.order.findMany({
+      where: {
+        source: 'STOREFRONT',
+        status: OrderStatus.PENDING_PAYMENT,
+        stockReservedAt: { not: null },
+        stockReleasedAt: null,
+        stockReservationExpiresAt: { lte: now },
+      },
+      select: { id: true, tenantId: true },
+      orderBy: { stockReservationExpiresAt: 'asc' },
+      take: 500,
+    });
+    let released = 0;
+    for (const candidate of expired) {
+      const didRelease = await this.prisma.withTenant(
+        candidate.tenantId,
+        () => this.expireStockReservation(candidate.tenantId, candidate.id, now),
+      );
+      if (didRelease) released += 1;
+    }
+    return { released };
+  }
+
+  private isReservationExpired(
+    order: {
+      stockReservedAt: Date | null;
+      stockReleasedAt: Date | null;
+      stockReservationExpiresAt: Date | null;
+    },
+    now = new Date(),
+  ) {
+    return (
+      order.stockReservedAt !== null &&
+      order.stockReleasedAt === null &&
+      order.stockReservationExpiresAt !== null &&
+      order.stockReservationExpiresAt.getTime() <= now.getTime()
+    );
+  }
+
+  private async expireStockReservation(
+    tenantId: string,
+    orderId: string,
+    now = new Date(),
+  ) {
+    const order = await this.prisma.order.findFirst({
+      where: { id: orderId, tenantId, source: 'STOREFRONT' },
+      select: {
+        id: true,
+        orderNo: true,
+        status: true,
+        stockReservedAt: true,
+        stockReleasedAt: true,
+        stockReservationExpiresAt: true,
+      },
+    });
+    if (
+      !order ||
+      order.status !== OrderStatus.PENDING_PAYMENT ||
+      order.stockReservedAt === null ||
+      order.stockReleasedAt !== null ||
+      order.stockReservationExpiresAt === null ||
+      order.stockReservationExpiresAt.getTime() > now.getTime()
+    ) {
+      return false;
+    }
+    const claimed = await this.prisma.order.updateMany({
+      where: {
+        id: order.id,
+        tenantId,
+        source: 'STOREFRONT',
+        status: OrderStatus.PENDING_PAYMENT,
+        stockReservedAt: { not: null },
+        stockReleasedAt: null,
+        stockReservationExpiresAt: { lte: now },
+      },
+      data: {
+        status: OrderStatus.CANCELLED,
+        stockReleasedAt: now,
+      },
+    });
+    if (claimed.count !== 1) return false;
+    await this.restoreReservedStock(tenantId, order.id);
+    await this.prisma.payment.updateMany({
+      where: {
+        tenantId,
+        orderId: order.id,
+        status: PaymentStatus.PENDING,
+      },
+      data: { status: PaymentStatus.CANCELLED },
+    });
+    await this.prisma.auditLog.create({
+      data: {
+        tenantId,
+        actorId: 'system',
+        actorType: 'SYSTEM',
+        action: 'STOREFRONT_ORDER_EXPIRED',
+        entityType: 'ORDER',
+        entityId: order.id,
+        metadata: { orderNo: order.orderNo },
+      },
+    });
+    return true;
+  }
+
+  private async restoreReservedStock(tenantId: string, orderId: string) {
+    const items = await this.prisma.orderItem.findMany({
+      where: {
+        tenantId,
+        orderId,
+        productId: { not: null },
+        quantity: { gt: 0 },
+      },
+      select: { productId: true, quantity: true },
+    });
+    const quantities = new Map<string, number>();
+    for (const item of items) {
+      if (!item.productId) continue;
+      quantities.set(
+        item.productId,
+        (quantities.get(item.productId) ?? 0) + item.quantity,
+      );
+    }
+    const ordered = [...quantities.entries()].sort(([a], [b]) =>
+      a.localeCompare(b),
+    );
+    for (const [productId, quantity] of ordered) {
+      await this.prisma.product.updateMany({
+        where: { tenantId, id: productId },
+        data: { stock: { increment: quantity } },
+      });
+    }
+  }
+
   private async requireTenantCustomer(
     tenantRef: string,
     customer: AuthenticatedCustomer,
@@ -1148,7 +1518,7 @@ export class StorefrontCommerceService {
     return { setting, state };
   }
 
-  private unavailableReason(product: CartProduct): string | null {
+  private productBlockReason(product: CartProduct): string | null {
     if (!product.onlineSaleEligible && !this.learningModeEnabled()) {
       return '商品尚未获准线上销售，请联系客服咨询';
     }
@@ -1165,6 +1535,21 @@ export class StorefrontCommerceService {
       return '该商品仅支持咨询，暂不可在线购买';
     }
     return null;
+  }
+
+  private stockBlockReason(product: CartProduct, quantity: number) {
+    if (product.stock <= 0) return '商品已无库存';
+    if (product.stock < quantity) {
+      return `库存不足：需要 ${quantity} 件，当前可用 ${product.stock} 件，请减少数量或移除商品`;
+    }
+    return null;
+  }
+
+  private unavailableReason(product: CartProduct, quantity = 1): string | null {
+    return (
+      this.productBlockReason(product) ??
+      this.stockBlockReason(product, quantity)
+    );
   }
 
   private calculateShippingFee(
@@ -1194,6 +1579,7 @@ export class StorefrontCommerceService {
       currency: product.currency,
       availability: product.availability,
       onlineSaleEligible: product.onlineSaleEligible,
+      stock: product.stock,
       category: {
         id: product.category.id,
         name: product.category.name,
@@ -1205,7 +1591,7 @@ export class StorefrontCommerceService {
 
   private presentCartRows(rows: CartRow[], setting: CommerceSetting) {
     const items = rows.map((row) => {
-      const reason = this.unavailableReason(row.product);
+      const reason = this.unavailableReason(row.product, row.quantity);
       const unitAmount = row.product.referencePrice;
       const lineTotal =
         unitAmount === null

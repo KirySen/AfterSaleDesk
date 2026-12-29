@@ -294,6 +294,7 @@ export interface Order {
   completedAt?: string | null;
   payments?: OrderPayment[];
   placedAt: string;
+  stockReservationExpiresAt?: string | null;
   lastSyncedAt: string | null;
   createdAt: string;
   updatedAt?: string;
@@ -548,6 +549,7 @@ export interface StorefrontProductRecord {
   currency: string;
   availability: ProductAvailability;
   onlineSaleEligible: boolean;
+  stock: number;
   imageUrl: string | null;
   gallery: string[];
   tags: string[];

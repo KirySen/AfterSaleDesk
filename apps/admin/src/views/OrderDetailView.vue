@@ -112,34 +112,6 @@ function openShippingPhotoPicker() {
   shippingPhotoInput.value?.click();
 }
 
-async function confirmOrder() {
-  if (!order.value) return;
-  try {
-    await ElMessageBox.confirm(
-      `确认已核对订单 ${order.value.orderNo} 的商品、金额与配送信息，并通知买家付款吗？`,
-      '客服确认订单',
-      {
-        confirmButtonText: '确认并通知付款',
-        cancelButtonText: '再检查一下',
-        type: 'warning',
-      },
-    );
-  } catch {
-    return;
-  }
-  actionLoading.value = true;
-  try {
-    order.value = await api.post<Order>(
-      `/storefront-admin/orders/${order.value.id}/confirm`,
-    );
-    ElMessage.success('订单已确认，买家现在可以付款');
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '订单确认失败');
-  } finally {
-    actionLoading.value = false;
-  }
-}
-
 async function shipOrder() {
   if (!order.value) return;
   if (!shipForm.carrier.trim() || !shipForm.trackingNo.trim()) {
@@ -294,6 +266,10 @@ onBeforeUnmount(() => {
               <dd>{{ order.shippingName ?? order.customerName ?? '—' }} · {{ order.shippingPhone ?? order.customerPhone ?? '—' }}</dd>
               <dt>收货地址</dt>
               <dd>{{ order.shippingAddress ?? '—' }}</dd>
+              <template v-if="order.stockReservationExpiresAt">
+                <dt>库存保留至</dt>
+                <dd>{{ new Date(order.stockReservationExpiresAt).toLocaleString('zh-CN') }}</dd>
+              </template>
               <dt>物流公司</dt>
               <dd>{{ order.shippingCarrier ?? '—' }}</dd>
               <dt>物流单号</dt>
@@ -337,28 +313,6 @@ onBeforeUnmount(() => {
                 fit="cover"
               />
             </div>
-            <template
-              v-if="
-                ['ADMIN', 'AGENT'].includes(auth.user?.role ?? '') &&
-                  order.status === 'PENDING_CONFIRMATION'
-              "
-            >
-              <el-divider />
-              <el-alert
-                title="确认后，买家才能在 H5 订单中付款。"
-                type="info"
-                :closable="false"
-                show-icon
-              />
-              <el-button
-                class="confirm-order-button"
-                type="primary"
-                :loading="actionLoading"
-                @click="confirmOrder"
-              >
-                确认订单并通知付款
-              </el-button>
-            </template>
             <template
               v-if="['ADMIN', 'AGENT'].includes(auth.user?.role ?? '')"
             >

@@ -84,12 +84,14 @@ test('consumer uses cart, checks out, pays and confirms receipt in H5', async ({
         description: '仅供浏览器回归使用的非烟草商品',
         referencePrice: 39,
         onlineSaleEligible: true,
+        stock: 20,
         isFeatured: true,
         sortOrder: 0,
       },
     },
   );
   expect(productResponse.status()).toBe(201);
+  const product = (await productResponse.json()) as { id: string };
 
   try {
     await page.setViewportSize({ width: 375, height: 844 });
@@ -151,6 +153,26 @@ test('consumer uses cart, checks out, pays and confirms receipt in H5', async ({
 
     await page.locator('.bottom-nav button', { hasText: '首页' }).click();
     await expect(page.locator('.hero-card')).toBeVisible();
+    const productCard = page
+      .locator('.product-grid .product-card')
+      .filter({ hasText: productName })
+      .first();
+    await productCard
+      .getByRole('button', { name: '加入收藏' })
+      .click();
+    await expect(page.locator('.toast')).toContainText('已收藏');
+    await page.locator('.bottom-nav button', { hasText: '收藏' }).click();
+    await expect(
+      page.locator('.favorites-view .product-card').filter({ hasText: productName }),
+    ).toBeVisible();
+    await page.reload();
+    await expect(page.locator('.hero-card')).toBeVisible();
+    await page.locator('.bottom-nav button', { hasText: '收藏' }).click();
+    await expect(
+      page.locator('.favorites-view .product-card').filter({ hasText: productName }),
+    ).toBeVisible();
+    await page.locator('.bottom-nav button', { hasText: '首页' }).click();
+    await expect(page.locator('.hero-card')).toBeVisible();
     const addButton = page
       .locator('.product-grid .product-card')
       .filter({ hasText: productName })
@@ -163,6 +185,45 @@ test('consumer uses cart, checks out, pays and confirms receipt in H5', async ({
     await page.locator('.bottom-nav button', { hasText: '购物车' }).click();
     await expect(page.locator('.cart-item')).toHaveCount(1);
     await expect(page.locator('.cart-summary')).toContainText('应付总额');
+    const quantityInput = page.locator('.cart-qty-input');
+    await expect(quantityInput).toHaveValue('1');
+
+    // Direct quantity input succeeds and exceeds-stock input is rejected
+    // immediately, restoring the previous quantity.
+    await quantityInput.fill('3');
+    await quantityInput.press('Enter');
+    await expect(quantityInput).toHaveValue('3');
+    await quantityInput.fill('21');
+    await quantityInput.press('Enter');
+    await expect(page.locator('.toast')).toContainText('库存不足');
+    await expect(page.locator('.toast')).toContainText('当前可用 20 件');
+    await expect(quantityInput).toHaveValue('3');
+
+    // Lower stock after the cart already holds 3 items. The over-stock item
+    // must still be decrementable, while increasing is rejected immediately.
+    const stockUpdate = await request.patch(
+      `/api/v1/storefront-admin/products/${product.id}`,
+      { headers: adminHeaders, data: { stock: 2 } },
+    );
+    expect(stockUpdate.ok()).toBeTruthy();
+    await page.reload();
+    await expect(page.locator('.hero-card')).toBeVisible();
+    await page.locator('.bottom-nav button', { hasText: '购物车' }).click();
+    await expect(page.locator('.cart-item')).toHaveCount(1);
+    await expect(page.locator('.cart-unavailable-notice')).toContainText(
+      '库存不足',
+    );
+    await expect(quantityInput).toHaveValue('3');
+    await page.getByRole('button', { name: '减少数量' }).click();
+    await expect(quantityInput).toHaveValue('2');
+    await expect(page.locator('.cart-unavailable-notice')).toHaveCount(0);
+    await page.getByRole('button', { name: '增加数量' }).click();
+    await expect(page.locator('.toast')).toContainText('库存不足');
+    await expect(page.locator('.toast')).toContainText('当前可用 2 件');
+    await expect(quantityInput).toHaveValue('2');
+    await quantityInput.fill('1');
+    await quantityInput.press('Enter');
+    await expect(quantityInput).toHaveValue('1');
     await page.screenshot({
       path: resolve(
         __dirname,
@@ -187,38 +248,30 @@ test('consumer uses cart, checks out, pays and confirms receipt in H5', async ({
     });
     await page.getByRole('button', { name: '提交订单' }).click();
     await expect(page.locator('.order-confirm-card')).toBeVisible();
-    await expect(page.locator('.order-confirm-card')).toContainText(
-      '待客服确认',
+    await expect(page.locator('.order-confirm-card')).toContainText('待付款');
+    await expect(page.locator('.reservation-countdown')).toContainText(
+      '剩余付款时间',
     );
     await expect(
       page.getByRole('button', { name: '模拟支付成功' }),
-    ).toBeHidden();
+    ).toBeVisible();
     const orderNo = (
       await page.locator('.order-confirm-card .eyebrow').innerText()
     )
       .replace('ORDER', '')
       .trim();
-    expect(orderNo).toMatch(/^\d+$/);
+    expect(orderNo).toMatch(/^\d{22}$/);
     const ordersResponse = await request.get(
       `/api/v1/orders?keyword=${encodeURIComponent(orderNo)}`,
       { headers: adminHeaders },
     );
     expect(ordersResponse.ok()).toBeTruthy();
     const ordersBody = (await ordersResponse.json()) as {
-      items: Array<{ id: string; orderNo: string; customerId?: string }>;
+      items: Array<{ id: string; orderNo: string; status: string }>;
     };
     const order = ordersBody.items.find((item) => item.orderNo === orderNo);
     expect(order).toBeTruthy();
-    const confirmationResponse = await request.post(
-      `/api/v1/storefront-admin/orders/${order!.id}/confirm`,
-      { headers: adminHeaders },
-    );
-    expect(confirmationResponse.ok()).toBeTruthy();
-    await page.getByRole('button', { name: '刷新订单状态' }).click();
-    await expect(page.locator('.order-confirm-card')).toContainText('待付款');
-    await expect(
-      page.getByRole('button', { name: '模拟支付成功' }),
-    ).toBeVisible();
+    expect(order!.status).toBe('PENDING_PAYMENT');
     await page.getByRole('button', { name: '模拟支付成功' }).click();
     await expect(page.locator('.order-confirm-card')).toContainText(
       '支付成功，等待商家发货',

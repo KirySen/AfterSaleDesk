@@ -3,6 +3,7 @@ import { reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { ApiError } from '../api/http';
+import BrandLogo from '../components/BrandLogo.vue';
 import { useAuthStore } from '../stores/auth';
 
 const auth = useAuthStore();
@@ -38,8 +39,8 @@ async function submit() {
         class="admin-brand light-brand"
         to="/login"
       >
-        <span class="admin-brand-mark">A</span>
-        <span>AfterSale <b>Desk</b></span>
+        <span class="admin-brand-mark"><BrandLogo /></span>
+        <span>山岚手作</span>
       </router-link>
       <div class="promo-copy">
         <p class="eyebrow">

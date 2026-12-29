@@ -24,9 +24,11 @@ import {
   AddCartItemDto,
   ConfirmPaymentDto,
   CreateStorefrontOrderDto,
+  FavoriteProductDto,
   UpdateCartItemDto,
 } from './dto/commerce.dto';
 import { StorefrontCommerceService } from './storefront-commerce.service';
+import { StorefrontService } from './storefront.service';
 import { StorefrontTrackingService } from './storefront-tracking.service';
 
 @Controller('storefront/:tenantRef/customer')
@@ -37,7 +39,50 @@ export class StorefrontCommerceController {
   constructor(
     private readonly commerceService: StorefrontCommerceService,
     private readonly trackingService: StorefrontTrackingService,
+    private readonly storefrontService: StorefrontService,
   ) {}
+
+
+  @Get('favorites')
+  @ApiOperation({ summary: '读取当前消费者账号的收藏商品' })
+  @ApiOkResponse({ description: '返回当前账号收藏的已上架商品' })
+  listFavorites(
+    @Param('tenantRef') tenantRef: string,
+    @CurrentCustomer() customer: AuthenticatedCustomer,
+  ) {
+    return this.storefrontService.listCustomerFavorites(tenantRef, customer);
+  }
+
+  @Post('favorites')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: '将商品加入当前消费者账号收藏' })
+  @ApiOkResponse({ description: '返回收藏结果' })
+  addFavorite(
+    @Param('tenantRef') tenantRef: string,
+    @CurrentCustomer() customer: AuthenticatedCustomer,
+    @Body() input: FavoriteProductDto,
+  ) {
+    return this.storefrontService.addCustomerFavorite(
+      tenantRef,
+      customer,
+      input.slug,
+    );
+  }
+
+  @Delete('favorites/:slug')
+  @ApiOperation({ summary: '从当前消费者账号收藏中移除商品' })
+  @ApiOkResponse({ description: '返回取消收藏结果' })
+  removeFavorite(
+    @Param('tenantRef') tenantRef: string,
+    @Param('slug') slug: string,
+    @CurrentCustomer() customer: AuthenticatedCustomer,
+  ) {
+    return this.storefrontService.removeCustomerFavorite(
+      tenantRef,
+      customer,
+      slug,
+    );
+  }
 
   @Get('cart')
   @ApiOperation({ summary: '读取当前消费者在该品牌商城的购物车' })
@@ -105,9 +150,9 @@ export class StorefrontCommerceController {
 
   @Post('orders')
   @ApiOperation({
-    summary: '使用购物车和收货地址创建待客服确认订单，不创建支付单',
+    summary: '使用购物车和收货地址创建待付款订单，并原子预占库存 15 分钟',
   })
-  @ApiCreatedResponse({ description: '返回待客服确认订单' })
+  @ApiCreatedResponse({ description: '返回待付款订单；库存不足时整单失败' })
   createOrder(
     @Param('tenantRef') tenantRef: string,
     @CurrentCustomer() customer: AuthenticatedCustomer,
@@ -118,7 +163,7 @@ export class StorefrontCommerceController {
 
   @Post('orders/:orderId/payments')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: '为客服已确认的订单创建或复用付款单' })
+  @ApiOperation({ summary: '为待付款订单创建或复用付款单' })
   @ApiOkResponse({ description: '返回支付单与订单详情' })
   createPayment(
     @Param('tenantRef') tenantRef: string,
@@ -152,7 +197,7 @@ export class StorefrontCommerceController {
 
   @Post('orders/:orderId/cancel')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: '取消本人待支付订单' })
+  @ApiOperation({ summary: '取消本人待付款订单并释放预占库存' })
   @ApiOkResponse({ description: '返回已取消订单' })
   cancelOrder(
     @Param('tenantRef') tenantRef: string,

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import { ElMessage, ElMessageBox } from 'element-plus';
+import { ElMessage } from 'element-plus';
 import { api, type Order, type Page } from '../api/http';
 import { orderStatusLabels } from '../labels';
 import { useAuthStore } from '../stores/auth';
@@ -10,7 +10,6 @@ const router = useRouter();
 const auth = useAuthStore();
 const rows = ref<Order[]>([]);
 const loading = ref(false);
-const confirmingOrderId = ref<string | null>(null);
 const pagination = reactive({ page: 1, pageSize: 20, total: 0 });
 const filters = reactive({ keyword: '', status: '', source: '' });
 
@@ -49,35 +48,6 @@ function reset() {
   filters.status = '';
   filters.source = '';
   search();
-}
-
-async function confirmOrder(order: Order) {
-  try {
-    await ElMessageBox.confirm(
-      `确认已核对订单 ${order.orderNo} 的商品、金额与配送信息，并通知买家付款吗？`,
-      '客服确认订单',
-      {
-        confirmButtonText: '确认并通知付款',
-        cancelButtonText: '再检查一下',
-        type: 'warning',
-      },
-    );
-  } catch {
-    return;
-  }
-
-  confirmingOrderId.value = order.id;
-  try {
-    await api.post(
-      `/storefront-admin/orders/${encodeURIComponent(order.id)}/confirm`,
-    );
-    ElMessage.success('订单已确认，买家现在可以付款');
-    await load();
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '订单确认失败');
-  } finally {
-    confirmingOrderId.value = null;
-  }
 }
 
 watch(() => pagination.page, load);
@@ -215,23 +185,10 @@ onMounted(load);
       </el-table-column>
       <el-table-column
         label=""
-        :width="['ADMIN', 'AGENT'].includes(auth.user?.role ?? '') ? 270 : 80"
+        :width="['ADMIN', 'AGENT'].includes(auth.user?.role ?? '') ? 160 : 80"
         align="right"
       >
         <template #default="{ row }">
-          <el-button
-            v-if="
-              ['ADMIN', 'AGENT'].includes(auth.user?.role ?? '') &&
-                row.source === 'STOREFRONT' &&
-                row.status === 'PENDING_CONFIRMATION'
-            "
-            link
-            type="primary"
-            :loading="confirmingOrderId === row.id"
-            @click.stop="confirmOrder(row)"
-          >
-            确认并通知付款
-          </el-button>
           <el-button
             v-if="
               ['ADMIN', 'AGENT'].includes(auth.user?.role ?? '') &&

@@ -43,6 +43,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
       statusCode: mapped.statusCode,
       code: mapped.code,
       message: mapped.message,
+      ...(mapped.details !== undefined ? { details: mapped.details } : {}),
       path: request.originalUrl ?? request.url ?? '/',
       requestId,
       timestamp: new Date().toISOString(),
@@ -53,6 +54,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
     statusCode: number;
     code: string;
     message: string | string[];
+    details?: unknown;
   } {
     if (exception instanceof HttpException) {
       const statusCode = exception.getStatus();
@@ -67,6 +69,10 @@ export class ApiExceptionFilter implements ExceptionFilter {
         typeof body === 'object' && body !== null && 'code' in body
           ? String((body as { code: unknown }).code)
           : undefined;
+      const details =
+        typeof body === 'object' && body !== null && 'details' in body
+          ? (body as { details: unknown }).details
+          : undefined;
       return {
         statusCode,
         code:
@@ -75,6 +81,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
             ? 'VALIDATION_ERROR'
             : `HTTP_${statusCode}`),
         message,
+        details,
       };
     }
 

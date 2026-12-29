@@ -16,8 +16,13 @@ test('selecting a catalog category reveals and applies its brand filter', async 
 
   const brandFilter = page.getByRole('region', { name: '品牌筛选' });
   await expect(brandFilter).toBeVisible();
-  await expect(brandFilter.getByRole('button').nth(1)).toBeVisible();
   const brandChipRow = brandFilter.locator('.brand-chip-row');
+  const expandToggle = brandFilter.getByRole('button', { name: /展开全部/ });
+  await expect(expandToggle).toBeVisible();
+  await expect(expandToggle).toHaveAttribute('aria-expanded', 'false');
+  const collapsedChipCount = await brandChipRow.locator('.chip').count();
+  expect(collapsedChipCount).toBe(7);
+
   const brandLayout = await brandChipRow.evaluate((element) => {
     const firstChip = element.querySelector<HTMLElement>('.chip');
     return {
@@ -28,14 +33,25 @@ test('selecting a catalog category reveals and applies its brand filter', async 
   });
   expect(brandLayout.scrollsHorizontally).toBeFalsy();
   expect(brandLayout.wrapsToMultipleRows).toBeTruthy();
-  const selectedBrand = (
-    await brandFilter.getByRole('button').nth(1).innerText()
-  ).trim();
+
+  await expandToggle.click();
+  const collapseToggle = brandFilter.getByRole('button', { name: '收起' });
+  await expect(collapseToggle).toHaveAttribute('aria-expanded', 'true');
+  expect(await brandChipRow.locator('.chip').count()).toBeGreaterThan(
+    collapsedChipCount,
+  );
+  await collapseToggle.click();
+  await expect(expandToggle).toHaveAttribute('aria-expanded', 'false');
+  expect(await brandChipRow.locator('.chip').count()).toBe(collapsedChipCount);
+
+  const brandButtons = brandChipRow.getByRole('button');
+  await expect(brandButtons.nth(1)).toBeVisible();
+  const selectedBrand = (await brandButtons.nth(1).innerText()).trim();
   const filteredProductsResponse = page.waitForResponse((response) =>
     response.url().includes('/storefront/demo-store/products?') &&
     response.url().includes('brand='),
   );
-  await brandFilter.getByRole('button').nth(1).click();
+  await brandButtons.nth(1).click();
   const response = await filteredProductsResponse;
   expect(response.ok()).toBeTruthy();
 
@@ -45,10 +61,11 @@ test('selecting a catalog category reveals and applies its brand filter', async 
   await expect(page.locator('.catalog-view .product-grid .product-card').first())
     .toContainText(selectedBrand);
 
-  await brandFilter.getByRole('button', { name: '全部品牌' }).click();
+  await brandChipRow.getByRole('button', { name: '全部品牌' }).click();
   await expect(
-    page.locator('.catalog-view .product-purchase-hint').first(),
-  ).toContainText('当前仅支持咨询');
+    page.locator('.catalog-view .product-grid .product-card').first()
+      .getByRole('button', { name: '加入购物车' }),
+  ).toBeVisible();
 
   await categoryChips
     .getByRole('button', { name: '购物车测试商品' })

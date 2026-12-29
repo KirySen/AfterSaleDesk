@@ -41,18 +41,6 @@ export class StorefrontAdminOrderController {
     private readonly commerceService: StorefrontCommerceService,
   ) {}
 
-  @Post(':id/confirm')
-  @HttpCode(HttpStatus.OK)
-  @Roles(UserRole.ADMIN, UserRole.AGENT)
-  @ApiOperation({ summary: '客服确认线上订单，允许消费者付款' })
-  @ApiOkResponse({ description: '返回已确认、待付款订单' })
-  confirm(
-    @CurrentUser() user: AuthenticatedUser,
-    @Param('id') orderId: string,
-  ) {
-    return this.commerceService.confirmOrder(user, orderId);
-  }
-
   @Post(':id/ship')
   @HttpCode(HttpStatus.OK)
   @Roles(UserRole.ADMIN, UserRole.AGENT)

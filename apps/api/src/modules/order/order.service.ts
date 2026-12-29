@@ -30,6 +30,7 @@ export const customerOrderSelect = {
   currency: true,
   source: true,
   placedAt: true,
+  stockReservationExpiresAt: true,
   logisticsSummary: true,
   shippingName: true,
   shippingPhone: true,

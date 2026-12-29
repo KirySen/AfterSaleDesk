@@ -23,6 +23,10 @@ const emit = defineEmits<{
   (event: 'add-to-cart'): void;
 }>();
 
+const inStock = computed(
+  () => props.product.stock === undefined || Number(props.product.stock) > 0,
+);
+
 const purchasable = computed(
   () =>
     Boolean(props.product.id) &&
@@ -31,7 +35,8 @@ const purchasable = computed(
     props.product.referencePrice !== '' &&
     (props.product.onlineSaleEligible === true || props.learningMode) &&
     props.product.availability !== 'SOLD_OUT' &&
-    props.product.availability !== 'INQUIRY',
+    props.product.availability !== 'INQUIRY' &&
+    inStock.value,
 );
 
 const purchaseBlockedReason = computed(() => {
@@ -50,6 +55,7 @@ const purchaseBlockedReason = computed(() => {
   if (props.product.availability === 'INQUIRY') {
     return '当前仅支持咨询，暂不可加购';
   }
+  if (!inStock.value) return '商品库存不足';
   return '';
 });
 

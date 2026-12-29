@@ -1,6 +1,30 @@
+import { ref } from 'vue';
+
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
 const TOKEN_KEY = 'aftersale.customer.access-token';
 const REFRESH_KEY = 'aftersale.customer.refresh-token';
+const MIN_REQUEST_LOADING_MS = 300;
+
+export const requestLoading = ref(false);
+let activeRequests = 0;
+
+function wait(ms: number) {
+  return new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function withMinimumLoading<T>(operation: () => Promise<T>): Promise<T> {
+  const startedAt = Date.now();
+  activeRequests += 1;
+  requestLoading.value = true;
+  try {
+    return await operation();
+  } finally {
+    const remaining = MIN_REQUEST_LOADING_MS - (Date.now() - startedAt);
+    if (remaining > 0) await wait(remaining);
+    activeRequests -= 1;
+    if (activeRequests === 0) requestLoading.value = false;
+  }
+}
 
 export class ApiError extends Error {
   constructor(
@@ -84,6 +108,7 @@ export interface StorefrontProduct {
   currency: string;
   availability: ProductAvailability;
   onlineSaleEligible?: boolean;
+  stock?: number;
   imageUrl: string | null;
   gallery: string[];
   tags: string[];
@@ -172,6 +197,7 @@ export interface CustomerOrder {
   currency: string;
   source?: string;
   placedAt: string;
+  stockReservationExpiresAt?: string | null;
   logisticsSummary: string | null;
   shippingName?: string | null;
   shippingPhone?: string | null;
@@ -281,6 +307,7 @@ export interface StorefrontCartItem {
     currency: string;
     availability: ProductAvailability;
     onlineSaleEligible?: boolean;
+    stock?: number;
     category: {
       id: string;
       name: string;
@@ -366,7 +393,18 @@ async function refreshAccessToken(): Promise<boolean> {
   return refreshInFlight;
 }
 
-async function request<T>(
+function request<T>(
+  path: string,
+  init: RequestInit = {},
+  allowRefresh = true,
+  responseType: 'json' | 'blob' = 'json',
+): Promise<T> {
+  return withMinimumLoading(() =>
+    performRequest<T>(path, init, allowRefresh, responseType),
+  );
+}
+
+async function performRequest<T>(
   path: string,
   init: RequestInit = {},
   allowRefresh = true,
@@ -435,6 +473,29 @@ export const customerApi = {
       method: 'POST',
       body: JSON.stringify({ question }),
     });
+  },
+
+  favorites(tenantRef: string) {
+    return request<StorefrontProduct[]>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/favorites`,
+    );
+  },
+
+  addFavorite(tenantRef: string, slug: string) {
+    return request<StorefrontProduct>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/favorites`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ slug }),
+      },
+    );
+  },
+
+  removeFavorite(tenantRef: string, slug: string) {
+    return request<{ slug: string; favorited: boolean }>(
+      `/storefront/${encodeURIComponent(tenantRef)}/customer/favorites/${encodeURIComponent(slug)}`,
+      { method: 'DELETE' },
+    );
   },
 
   cart(tenantRef: string) {
@@ -733,7 +794,7 @@ export const ticketStatusLabels: Record<CustomerTicket['status'], string> = {
 };
 
 export const orderStatusLabels: Record<CustomerOrder['status'], string> = {
-  PENDING_CONFIRMATION: '待客服确认',
+  PENDING_CONFIRMATION: '待处理',
   PENDING_PAYMENT: '待付款',
   PAID: '已付款',
   SHIPPED: '已发货',

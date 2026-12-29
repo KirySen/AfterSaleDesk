@@ -94,6 +94,13 @@ export class CreateProductDto {
   @IsBoolean()
   onlineSaleEligible?: boolean;
 
+  @ApiPropertyOptional({ minimum: 0, default: 0, description: '可售库存数量' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(999999)
+  stock?: number;
+
   @ApiPropertyOptional({ maxLength: 500, nullable: true })
   @IsOptional()
   @IsString()
@@ -210,6 +217,13 @@ export class UpdateProductDto {
   @IsOptional()
   @IsBoolean()
   onlineSaleEligible?: boolean;
+
+  @ApiPropertyOptional({ minimum: 0, description: '可售库存数量' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(999999)
+  stock?: number;
 
   @ApiPropertyOptional({ maxLength: 500, nullable: true })
   @IsOptional()

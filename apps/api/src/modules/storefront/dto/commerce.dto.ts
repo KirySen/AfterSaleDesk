@@ -81,3 +81,13 @@ export class ShipOrderDto {
   @MaxLength(80)
   trackingNo!: string;
 }
+
+
+export class FavoriteProductDto {
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @ApiProperty({ description: '商品 slug' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  slug!: string;
+}

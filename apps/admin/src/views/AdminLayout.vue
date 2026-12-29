@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
+import BrandLogo from '../components/BrandLogo.vue';
 import { useAuthStore } from '../stores/auth';
 
 const route = useRoute();
@@ -27,8 +28,8 @@ async function signOut() {
         class="admin-brand"
         to="/tickets"
       >
-        <span class="admin-brand-mark">A</span>
-        <span>AfterSale <b>Desk</b></span>
+        <span class="admin-brand-mark"><BrandLogo /></span>
+        <span>山岚手作</span>
       </router-link>
       <div class="workspace-label">
         WORKSPACE
@@ -97,7 +98,7 @@ async function signOut() {
     <div class="main-shell">
       <header class="admin-topbar">
         <div class="breadcrumb">
-          AfterSale Desk <span>/</span> {{ route.meta.title ?? (route.path.startsWith('/tickets') ? '售后工单' : route.path === '/dashboard' ? '运营看板' : route.path.startsWith('/storefront') ? '品牌商城' : '工作台') }}
+          山岚手作 <span>/</span> {{ route.meta.title ?? (route.path.startsWith('/tickets') ? '售后工单' : route.path === '/dashboard' ? '运营看板' : route.path.startsWith('/storefront') ? '品牌商城' : '工作台') }}
         </div>
         <div class="topbar-user">
           <span class="role-badge">{{ auth.user?.role === 'ADMIN' ? '管理员' : '客服' }}</span>

@@ -95,6 +95,7 @@ test('admin ships and refunds a storefront online order from order detail', asyn
         description: '仅供浏览器回归使用的非烟草商品',
         referencePrice: 39,
         onlineSaleEligible: true,
+        stock: 20,
         isActive: true,
       },
     },
@@ -130,7 +131,7 @@ test('admin ships and refunds a storefront online order from order detail', asyn
     orderNo: string;
     status: string;
   };
-  expect(order.status).toBe('PENDING_CONFIRMATION');
+  expect(order.status).toBe('PENDING_PAYMENT');
 
   try {
     await page.goto('/login');
@@ -144,25 +145,17 @@ test('admin ships and refunds a storefront online order from order detail', asyn
     const pendingOrderRow = page
       .locator('.el-table__row')
       .filter({ hasText: order.orderNo });
-    await expect(pendingOrderRow).toContainText('待客服确认');
-    await pendingOrderRow
-      .getByRole('button', { name: '确认并通知付款' })
-      .click();
-    const listConfirmation = page.locator('.el-message-box');
-    await expect(listConfirmation).toBeVisible();
-    await listConfirmation
-      .getByRole('button', { name: '确认并通知付款' })
-      .click();
-    await expect(page.locator('.el-message--success')).toContainText(
-      '买家现在可以付款',
-    );
     await expect(pendingOrderRow).toContainText('待付款');
+    await expect(
+      pendingOrderRow.getByRole('button', { name: '确认并通知付款' }),
+    ).toHaveCount(0);
 
     await page.goto(`/orders/${order.id}`);
     await expect(page.getByText('线上订单、支付与配送')).toBeVisible();
     await expect(page.locator('.detail-heading-actions')).toContainText(
       '待付款',
     );
+    await expect(page.getByText('库存保留至').first()).toBeVisible();
 
     const intent = await request.post(
       `/api/v1/storefront/${tenantSlug}/customer/orders/${order.id}/payments`,
