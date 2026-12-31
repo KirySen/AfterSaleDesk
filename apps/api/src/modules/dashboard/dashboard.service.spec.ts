@@ -15,9 +15,13 @@ describe('DashboardService', () => {
   const orderCount = jest.fn();
   const orderGroupBy = jest.fn();
   const orderAggregate = jest.fn();
+  const orderFindMany = jest.fn();
+  const ticketFindMany = jest.fn();
   const customerCount = jest.fn();
   const afterSaleCount = jest.fn();
   const afterSaleGroupBy = jest.fn();
+  const afterSaleFindMany = jest.fn();
+  const paymentFindMany = jest.fn();
   const followUpCount = jest.fn();
   const queryRaw = jest.fn();
   let service: DashboardService;
@@ -65,10 +69,20 @@ describe('DashboardService', () => {
       },
     ]);
     service = new DashboardService({
-      ticket: { count, groupBy },
-      order: { count: orderCount, groupBy: orderGroupBy, aggregate: orderAggregate },
+      ticket: { count, groupBy, findMany: ticketFindMany },
+      order: {
+        count: orderCount,
+        groupBy: orderGroupBy,
+        aggregate: orderAggregate,
+        findMany: orderFindMany,
+      },
       customer: { count: customerCount },
-      afterSaleRequest: { count: afterSaleCount, groupBy: afterSaleGroupBy },
+      afterSaleRequest: {
+        count: afterSaleCount,
+        groupBy: afterSaleGroupBy,
+        findMany: afterSaleFindMany,
+      },
+      payment: { findMany: paymentFindMany },
       followUpTask: { count: followUpCount },
       $queryRaw: queryRaw,
     } as unknown as PrismaService);
@@ -142,5 +156,97 @@ describe('DashboardService', () => {
       expect.objectContaining({ where: { tenantId: 'tenant-1' } }),
     );
     expect(queryRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns tenant-scoped monthly order, revenue, ticket and after-sale metrics', async () => {
+    orderFindMany.mockResolvedValue([
+      {
+        placedAt: new Date('2026-03-03T12:00:00Z'),
+        status: OrderStatus.COMPLETED,
+        amount: 100,
+        currency: 'CNY',
+        payments: [{ status: 'PAID' }],
+      },
+      {
+        placedAt: new Date('2026-03-08T12:00:00Z'),
+        status: OrderStatus.REFUNDED,
+        amount: 50,
+        currency: 'CNY',
+        payments: [{ status: 'REFUNDED' }],
+      },
+    ]);
+    ticketFindMany.mockResolvedValue([
+      { createdAt: new Date('2026-03-04T12:00:00Z') },
+    ]);
+    afterSaleFindMany.mockResolvedValue([
+      {
+        createdAt: new Date('2026-03-05T12:00:00Z'),
+        status: AfterSaleStatus.PROCESSING,
+        type: AfterSaleType.REFUND,
+      },
+    ]);
+    paymentFindMany.mockResolvedValue([
+      {
+        amount: 100,
+        currency: 'CNY',
+        status: 'PAID',
+        paidAt: new Date('2026-03-03T12:00:00Z'),
+        refundedAt: null,
+      },
+      {
+        amount: 50,
+        currency: 'CNY',
+        status: 'REFUNDED',
+        paidAt: new Date('2026-02-08T12:00:00Z'),
+        refundedAt: new Date('2026-03-08T12:00:00Z'),
+      },
+    ]);
+
+    const result = await service.monthlyReport(
+      { id: 'admin-1', tenantId: 'tenant-1', role: UserRole.ADMIN },
+      '2026-03',
+    );
+
+    expect(result.current).toMatchObject({
+      month: '2026-03',
+      orderCount: 2,
+      paidCount: 2,
+      completedCount: 1,
+      refundedCount: 1,
+      grossRevenue: 100,
+      refundAmount: 50,
+      netRevenue: 50,
+      ticketCount: 1,
+      afterSaleCount: 1,
+      afterSaleByStatus: { [AfterSaleStatus.PROCESSING]: 1 },
+      afterSaleByType: { [AfterSaleType.REFUND]: 1 },
+    });
+    expect(result.series).toHaveLength(12);
+    expect(orderFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          tenantId: 'tenant-1',
+          placedAt: expect.any(Object),
+        }),
+      }),
+    );
+    expect(ticketFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ tenantId: 'tenant-1' }),
+      }),
+    );
+    expect(afterSaleFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ tenantId: 'tenant-1' }),
+      }),
+    );
+    expect(paymentFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          tenantId: 'tenant-1',
+          OR: expect.any(Array),
+        }),
+      }),
+    );
   });
 });

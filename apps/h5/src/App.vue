@@ -877,7 +877,34 @@ onBeforeUnmount(() => {
           class="header-service"
           @click="goService"
         >
-          <span>◌</span> 客服
+          <svg
+            class="header-service-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M4 14v-2a8 8 0 0 1 16 0v2" />
+            <rect
+              x="2.5"
+              y="13"
+              width="4"
+              height="6"
+              rx="2"
+            />
+            <rect
+              x="17.5"
+              y="13"
+              width="4"
+              height="6"
+              rx="2"
+            />
+            <path d="M20 19a3 3 0 0 1-3 3h-2" />
+          </svg>
+          客服
         </button>
       </div>
     </header>
@@ -943,28 +970,6 @@ onBeforeUnmount(() => {
       <main class="tab-content">
         <template v-if="activeTab === 'home'">
           <section class="hero-card">
-            <div class="hero-copy">
-              <span class="hero-badge">{{ home.settings.heroBadge || '自有品牌精选' }}</span>
-              <h1>{{ home.settings.heroTitle || home.settings.brandName }}</h1>
-              <p>{{ home.settings.heroSubtitle }}</p>
-              <div class="hero-actions">
-                <button
-                  v-if="home.heroProduct"
-                  type="button"
-                  class="button primary"
-                  @click="openProduct(home.heroProduct.slug)"
-                >
-                  查看主推商品
-                </button>
-                <button
-                  type="button"
-                  class="button secondary"
-                  @click="goCatalog"
-                >
-                  浏览全部商品
-                </button>
-              </div>
-            </div>
             <button
               v-if="home.heroProduct"
               type="button"
@@ -977,13 +982,37 @@ onBeforeUnmount(() => {
                 variant="hero"
               />
               <span class="hero-product-caption">
-                <small>{{ home.heroProduct.name }}</small>
-                <strong>{{ heroPriceText }}</strong>
+                <span class="hero-product-info">
+                  <span class="hero-product-label">主推商品</span>
+                  <strong class="hero-product-name">{{ home.heroProduct.name }}</strong>
+                  <span class="hero-product-price">
+                    <small>参考价</small>
+                    <strong>{{ heroPriceText }}</strong>
+                  </span>
+                </span>
+                <span
+                  class="hero-product-cta"
+                  aria-hidden="true"
+                >查看详情 ›</span>
               </span>
             </button>
+            <div class="hero-copy">
+              <span class="hero-badge">{{ home.settings.heroBadge || '自有品牌精选' }}</span>
+              <h1>{{ home.settings.heroTitle || home.settings.brandName }}</h1>
+              <p>{{ home.settings.heroSubtitle }}</p>
+              <div class="hero-actions">
+                <button
+                  type="button"
+                  class="button secondary"
+                  @click="goCatalog"
+                >
+                  浏览全部商品
+                </button>
+              </div>
+            </div>
           </section>
 
-          <section class="compliance-card">
+          <!-- <section class="compliance-card">
             <span class="compliance-dot" />
             <div>
               <strong>
@@ -1001,9 +1030,9 @@ onBeforeUnmount(() => {
                 配送说明：{{ home.settings.shippingNotice }}
               </p>
             </div>
-          </section>
+          </section> -->
 
-          <section class="trust-grid">
+          <!-- <section class="trust-grid">
             <div class="trust-item">
               <span>01</span>
               <strong>自有品牌</strong>
@@ -1024,7 +1053,7 @@ onBeforeUnmount(() => {
               <strong>售后可追踪</strong>
               <small>本人工单可查</small>
             </div>
-          </section>
+          </section> -->
 
           <section class="home-section">
             <div class="section-heading-row">

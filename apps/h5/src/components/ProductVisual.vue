@@ -35,7 +35,7 @@ const tone = computed(() => {
       v-if="product.imageUrl"
       :src="product.imageUrl"
       :alt="product.name"
-      loading="lazy"
+      :loading="variant === 'hero' ? 'eager' : 'lazy'"
     >
     <template v-else>
       <span class="visual-orbit orbit-one" />

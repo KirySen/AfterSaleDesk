@@ -18,7 +18,7 @@ export const router = createRouter({
         { path: '', redirect: '/tickets' },
         {
           path: 'dashboard',
-          component: () => import('./views/DashboardView.vue'),
+          component: () => import('./views/MonthlyDashboardView.vue'),
           meta: { adminOnly: true, title: '运营看板' },
         },
         {
